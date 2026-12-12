@@ -40,6 +40,7 @@ import SearchIcon from "~icons/gravity-ui/magnifier";
 import MoonIcon from "~icons/gravity-ui/moon";
 import PictureIcon from "~icons/gravity-ui/picture";
 import CloudImportIcon from "~icons/gravity-ui/cloud-arrow-up-in";
+import GlobeIcon from "~icons/gravity-ui/globe";
 import SunIcon from "~icons/gravity-ui/sun";
 import CloseIcon from "~icons/gravity-ui/xmark";
 import { $api } from "../api/client";
@@ -53,6 +54,7 @@ const mainNav = [
   { key: "photos", icon: PictureIcon, path: "/photos" },
   { key: "albums", icon: FolderIcon, path: "/albums" },
   { key: "import", icon: CloudImportIcon, path: "/import" },
+  { key: "tunnel", icon: GlobeIcon, path: "/tunnel" },
   { key: "files", icon: GridIcon, path: "/files" },
   { key: "recent", icon: TasksIcon, path: "/files", recent: true },
   { key: "bookmarks", icon: BookmarkIcon, path: "/files", bookmarked: true },
@@ -484,7 +486,12 @@ function Layout() {
     return () => window.removeEventListener("keydown", handler);
   }, []);
 
-  if (pathname === "/login" || pathname.startsWith("/share/")) return <Outlet />;
+  if (
+    pathname === "/login" ||
+    pathname.startsWith("/share/") ||
+    pathname.startsWith("/share-album/")
+  )
+    return <Outlet />;
   return (
     <AriaRouterProvider
       navigate={(path) => navigate({ to: String(path) })}
@@ -544,7 +551,12 @@ export type RouterContext = {
 
 export const Route = createRootRouteWithContext<RouterContext>()({
   beforeLoad: async ({ context, location }) => {
-    if (location.pathname === "/login" || location.pathname.startsWith("/share/")) return;
+    if (
+      location.pathname === "/login" ||
+      location.pathname.startsWith("/share/") ||
+      location.pathname.startsWith("/share-album/")
+    )
+      return;
     try {
       await context.queryClient.ensureQueryData(currentUserQueryOptions());
       await context.queryClient.ensureQueryData(preferencesQueryOptions());

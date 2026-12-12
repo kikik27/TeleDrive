@@ -47,8 +47,20 @@ function MediaTile({
 }) {
   const [thumbFailed, setThumbFailed] = useState(false);
   const [loaded, setLoaded] = useState(false);
+  const [retryTick, setRetryTick] = useState(0);
 
-  const thumbUrl = mediaThumbUrl(item, 400);
+  // If a video poster is still generating in background, auto-retry smoothly up to 3 times.
+  useEffect(() => {
+    if (!thumbFailed || item.mediaType !== "video" || retryTick >= 3) return;
+    const timer = window.setTimeout(() => {
+      setThumbFailed(false);
+      setRetryTick((n) => n + 1);
+    }, 6000);
+    return () => window.clearTimeout(timer);
+  }, [thumbFailed, item.mediaType, retryTick]);
+
+  const baseThumb = mediaThumbUrl(item, 400);
+  const thumbUrl = retryTick > 0 ? `${baseThumb}&r=${retryTick}` : baseThumb;
   const thumb2xUrl = item.mediaType === "photo" ? mediaThumbUrl(item, 800) : thumbUrl;
 
   return (

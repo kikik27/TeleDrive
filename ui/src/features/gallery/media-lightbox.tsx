@@ -2,10 +2,12 @@ import { Button } from "@heroui/react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { FileEntry } from "@/api/types";
 import { VideoViewer } from "@/components/viewers/video-viewer";
+import { ShareDialog } from "@/features/files/share-dialog";
 import BookmarkIcon from "~icons/gravity-ui/bookmark";
 import ChevronLeftIcon from "~icons/gravity-ui/chevron-left";
 import ChevronRightIcon from "~icons/gravity-ui/chevron-right";
 import DownloadIcon from "~icons/gravity-ui/arrow-down-to-line";
+import ShareIcon from "~icons/gravity-ui/arrow-shape-turn-up-right";
 import InfoIcon from "~icons/gravity-ui/circle-info";
 import TrashIcon from "~icons/gravity-ui/trash-bin";
 import CloseIcon from "~icons/gravity-ui/xmark";
@@ -39,6 +41,7 @@ export function MediaLightbox({
 }) {
   const item = items[index];
   const [showInfo, setShowInfo] = useState(false);
+  const [shareOpen, setShareOpen] = useState(false);
   const [zoomed, setZoomed] = useState(false);
   const [selectedAlbumId, setSelectedAlbumId] = useState("");
   const touchStartX = useRef<number | null>(null);
@@ -51,7 +54,7 @@ export function MediaLightbox({
   }, [item?.fileId]);
 
   useEffect(() => {
-    if (!item) return;
+    if (!item || shareOpen) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.target instanceof HTMLInputElement || event.target instanceof HTMLSelectElement) {
         return;
@@ -75,16 +78,16 @@ export function MediaLightbox({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [hasNext, hasPrev, index, item, onClose, onIndexChange, onToggleBookmark]);
+  }, [hasNext, hasPrev, index, item, onClose, onIndexChange, onToggleBookmark, shareOpen]);
 
-  const videoFileEntry = useMemo<FileEntry | null>(() => {
-    if (!item || item.mediaType !== "video") return null;
+  const itemFileEntry = useMemo<FileEntry | null>(() => {
+    if (!item) return null;
     return {
       id: item.fileId,
       name: item.name,
       kind: "file",
       status: "active",
-      mimeType: item.mimeType || "video/mp4",
+      mimeType: item.mimeType || (item.mediaType === "video" ? "video/mp4" : "image/jpeg"),
       size: item.size,
       modTime: item.modTime,
       createdAt: item.takenAt,
@@ -162,6 +165,16 @@ export function MediaLightbox({
           >
             <BookmarkIcon className="size-4" />
           </Button>
+          <Button
+            isIconOnly
+            variant="ghost"
+            size="sm"
+            className="text-white/80 hover:bg-white/15 hover:text-white"
+            aria-label="Share media"
+            onPress={() => setShareOpen(true)}
+          >
+            <ShareIcon className="size-4" />
+          </Button>
           <a
             href={downloadUrl}
             download={item.name}
@@ -212,9 +225,9 @@ export function MediaLightbox({
             </button>
           )}
 
-          {item.mediaType === "video" && videoFileEntry ? (
+          {item.mediaType === "video" && itemFileEntry ? (
             <div className="h-full w-full max-w-6xl">
-              <VideoViewer key={item.fileId} file={videoFileEntry} url={originalUrl} />
+              <VideoViewer key={item.fileId} file={itemFileEntry} url={originalUrl} />
             </div>
           ) : (
             <div className="flex h-full w-full items-center justify-center overflow-auto">
@@ -328,6 +341,11 @@ export function MediaLightbox({
           </aside>
         )}
       </div>
+
+      <ShareDialog
+        file={shareOpen ? (itemFileEntry ?? undefined) : undefined}
+        onOpenChange={(open) => setShareOpen(open)}
+      />
     </div>
   );
 }

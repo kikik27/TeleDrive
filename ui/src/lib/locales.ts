@@ -39,6 +39,7 @@ export const STRINGS: Record<AppLocale, Record<string, string>> = {
     "nav.photos": "Photos",
     "nav.albums": "Albums",
     "nav.import": "Import TG",
+    "nav.tunnel": "Tunnel & Share",
     "nav.files": "Files",
     "nav.recent": "Recent",
     "nav.bookmarks": "Bookmarks",

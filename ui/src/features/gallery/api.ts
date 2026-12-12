@@ -79,6 +79,46 @@ export type ImportStatus = {
   finishedAt?: string;
 };
 
+export type AlbumShare = {
+  id: string;
+  albumId: string;
+  token: string;
+  requiresPassword: boolean;
+  allowDownload: boolean;
+  expiresAt?: string;
+  createdAt: string;
+};
+
+export type PublicAlbumResponse = {
+  token: string;
+  title: string;
+  description: string;
+  allowDownload: boolean;
+  requiresPassword: boolean;
+  unlocked: boolean;
+  expiresAt?: string;
+  itemCount: number;
+  items: GalleryMediaItem[];
+};
+
+export type TunnelStatus = {
+  running: boolean;
+  mode: "none" | "quick" | "token";
+  tunnelUrl?: string;
+  startedAt?: string;
+  lastError?: string;
+  cloudflaredInstalled: boolean;
+  cloudflaredBin?: string;
+  detectedPublicUrl?: string;
+  detectedProxy: "direct-local" | "traefik" | "cloudflare" | "reverse-proxy" | "direct-public";
+  requestHost?: string;
+  requestScheme?: string;
+  customPublicUrl?: string;
+  effectivePublicUrl: string;
+  allowedUsersLocked: boolean;
+  allowedUsersCount: number;
+};
+
 export type TimelineParams = {
   cursor?: string;
   limit?: number;
@@ -217,6 +257,84 @@ export function fetchImportStatus(): Promise<ImportStatus> {
 export function cancelTelegramImport(): Promise<{ cancelled: boolean }> {
   return jsonRequest<{ cancelled: boolean }>("/v1/gallery/import/cancel", {
     method: "POST",
+  });
+}
+
+// --- Album Public Sharing ---
+
+export async function listAlbumShares(albumId: string): Promise<AlbumShare[]> {
+  const data = await jsonRequest<{ items: AlbumShare[] }>(
+    `/v1/gallery/albums/${encodeURIComponent(albumId)}/shares`,
+  );
+  return data.items ?? [];
+}
+
+export function createAlbumShare(
+  albumId: string,
+  payload: { password?: string; allowDownload?: boolean; expiresInHours?: number },
+): Promise<AlbumShare> {
+  return jsonRequest<AlbumShare>(`/v1/gallery/albums/${encodeURIComponent(albumId)}/shares`, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function revokeAlbumShare(shareId: string): Promise<void> {
+  return jsonRequest<void>(`/v1/gallery/albums/shares/${encodeURIComponent(shareId)}`, {
+    method: "DELETE",
+  });
+}
+
+export function fetchPublicAlbum(token: string): Promise<PublicAlbumResponse> {
+  return jsonRequest<PublicAlbumResponse>(
+    `/v1/gallery/public/albums/${encodeURIComponent(token)}`,
+  );
+}
+
+export function unlockPublicAlbum(token: string, password: string): Promise<{ unlocked: boolean }> {
+  return jsonRequest<{ unlocked: boolean }>(
+    `/v1/gallery/public/albums/${encodeURIComponent(token)}/unlock`,
+    {
+      method: "POST",
+      body: JSON.stringify({ password }),
+    },
+  );
+}
+
+export function publicAlbumThumbUrl(token: string, fileId: string, width = 480): string {
+  return `/api/v1/gallery/public/albums/${encodeURIComponent(token)}/items/${encodeURIComponent(fileId)}/thumb?w=${width}`;
+}
+
+export function publicAlbumContentUrl(token: string, fileId: string, download = false): string {
+  const base = `/api/v1/gallery/public/albums/${encodeURIComponent(token)}/items/${encodeURIComponent(fileId)}/content`;
+  return download ? `${base}?download=1` : base;
+}
+
+// --- Tunnel & Reverse Proxy Auto-Detect ---
+
+export function fetchTunnelStatus(): Promise<TunnelStatus> {
+  return jsonRequest<TunnelStatus>("/v1/gallery/tunnel/status");
+}
+
+export function startTunnel(payload: {
+  mode: "quick" | "token";
+  token?: string;
+  publicUrl?: string;
+}): Promise<TunnelStatus> {
+  return jsonRequest<TunnelStatus>("/v1/gallery/tunnel/start", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function stopTunnel(): Promise<TunnelStatus> {
+  return jsonRequest<TunnelStatus>("/v1/gallery/tunnel/stop", { method: "POST" });
+}
+
+export function setCustomPublicUrl(publicUrl: string): Promise<TunnelStatus> {
+  return jsonRequest<TunnelStatus>("/v1/gallery/tunnel/public-url", {
+    method: "POST",
+    body: JSON.stringify({ publicUrl }),
   });
 }
 

@@ -66,6 +66,7 @@ type App struct {
 	downloadCache     *varccache.Cache
 	images            *images.Service
 	galleryIndexer    *gallery.Indexer
+	galleryTunnel     *gallery.TunnelManager
 	storage           telegramstore.Storage
 	catalog           *catalog.Service
 
@@ -258,7 +259,8 @@ func New(ctx context.Context, cfg config.Config, dependencies Dependencies) (*Ap
 		return nil, fmt.Errorf("create gallery indexer: %w", err)
 	}
 	galleryImporter := gallery.NewImporter(galleryStore, telegram.userRunner, channelService, catalogService, galleryIndexer, dependencies.Logger)
-	galleryHandler := gallery.NewHTTPHandler(galleryStore, galleryIndexer, galleryImporter, authenticator)
+	galleryTunnel := gallery.NewTunnelManager(cfg.HTTP.Address, len(cfg.Security.AllowedUsers), dependencies.Logger)
+	galleryHandler := gallery.NewHTTPHandler(galleryStore, galleryIndexer, galleryImporter, downloader, imageService, galleryTunnel, authenticator)
 	combinedAPI := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/v1/gallery") {
 			galleryHandler.ServeHTTP(w, r)
@@ -289,6 +291,7 @@ func New(ctx context.Context, cfg config.Config, dependencies Dependencies) (*Ap
 		downloadCache:     downloadCache,
 		images:            imageService,
 		galleryIndexer:    galleryIndexer,
+		galleryTunnel:     galleryTunnel,
 		storage:           storage,
 		catalog:           catalogService,
 		http: &http.Server{
@@ -463,6 +466,9 @@ func (a *App) Shutdown(ctx context.Context) error {
 		result = errors.Join(result, a.http.Shutdown(ctx))
 	}
 	// Stop cache fetchers before closing the Telegram clients they use.
+	if a.galleryTunnel != nil {
+		a.galleryTunnel.Stop()
+	}
 	if a.galleryIndexer != nil {
 		a.galleryIndexer.Stop()
 	}

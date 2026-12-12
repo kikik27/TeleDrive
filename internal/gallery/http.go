@@ -12,7 +12,9 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
+	"github.com/tgdrive/teldrive/v2/internal/images"
 	"github.com/tgdrive/teldrive/v2/internal/principal"
+	"github.com/tgdrive/teldrive/v2/internal/transfer"
 )
 
 type Authenticator interface {
@@ -21,41 +23,74 @@ type Authenticator interface {
 }
 
 type HTTPHandler struct {
-	store    *Store
-	indexer  *Indexer
-	importer *Importer
-	auth     Authenticator
-	router   chi.Router
+	store      *Store
+	indexer    *Indexer
+	importer   *Importer
+	downloader *transfer.Downloader
+	images     *images.Service
+	tunnel     *TunnelManager
+	auth       Authenticator
+	router     chi.Router
 }
 
-func NewHTTPHandler(store *Store, indexer *Indexer, importer *Importer, auth Authenticator) *HTTPHandler {
+func NewHTTPHandler(
+	store *Store,
+	indexer *Indexer,
+	importer *Importer,
+	downloader *transfer.Downloader,
+	imageSvc *images.Service,
+	tunnel *TunnelManager,
+	auth Authenticator,
+) *HTTPHandler {
 	h := &HTTPHandler{
-		store:    store,
-		indexer:  indexer,
-		importer: importer,
-		auth:     auth,
+		store:      store,
+		indexer:    indexer,
+		importer:   importer,
+		downloader: downloader,
+		images:     imageSvc,
+		tunnel:     tunnel,
+		auth:       auth,
 	}
 	r := chi.NewRouter()
-	r.Use(h.authMiddleware)
 
-	r.Get("/v1/gallery/timeline", h.handleTimeline)
-	r.Get("/v1/gallery/buckets", h.handleBuckets)
-	r.Get("/v1/gallery/stats", h.handleStats)
-	r.Post("/v1/gallery/index", h.handleTriggerIndex)
-	r.Get("/v1/gallery/{fileId}/thumb", h.handleVideoThumb)
+	// Unauthenticated public shared album gallery endpoints (protected by share token + optional password)
+	r.Get("/v1/gallery/public/albums/{token}", h.handlePublicAlbumGet)
+	r.Post("/v1/gallery/public/albums/{token}/unlock", h.handlePublicAlbumUnlock)
+	r.Get("/v1/gallery/public/albums/{token}/items/{fileId}/thumb", h.handlePublicAlbumItemThumb)
+	r.Get("/v1/gallery/public/albums/{token}/items/{fileId}/content", h.handlePublicAlbumItemContent)
 
-	r.Get("/v1/gallery/albums", h.handleListAlbums)
-	r.Post("/v1/gallery/albums", h.handleCreateAlbum)
-	r.Get("/v1/gallery/albums/{albumId}", h.handleGetAlbum)
-	r.Patch("/v1/gallery/albums/{albumId}", h.handleUpdateAlbum)
-	r.Delete("/v1/gallery/albums/{albumId}", h.handleDeleteAlbum)
-	r.Post("/v1/gallery/albums/{albumId}/items", h.handleAddAlbumItems)
-	r.Delete("/v1/gallery/albums/{albumId}/items", h.handleRemoveAlbumItems)
+	// Authenticated gallery, albums, importer, and tunnel endpoints
+	r.Group(func(pr chi.Router) {
+		pr.Use(h.authMiddleware)
 
-	r.Get("/v1/gallery/import/dialogs", h.handleListDialogs)
-	r.Post("/v1/gallery/import/start", h.handleStartImport)
-	r.Get("/v1/gallery/import/status", h.handleImportStatus)
-	r.Post("/v1/gallery/import/cancel", h.handleCancelImport)
+		pr.Get("/v1/gallery/timeline", h.handleTimeline)
+		pr.Get("/v1/gallery/buckets", h.handleBuckets)
+		pr.Get("/v1/gallery/stats", h.handleStats)
+		pr.Post("/v1/gallery/index", h.handleTriggerIndex)
+		pr.Get("/v1/gallery/{fileId}/thumb", h.handleVideoThumb)
+
+		pr.Get("/v1/gallery/albums", h.handleListAlbums)
+		pr.Post("/v1/gallery/albums", h.handleCreateAlbum)
+		pr.Get("/v1/gallery/albums/{albumId}", h.handleGetAlbum)
+		pr.Patch("/v1/gallery/albums/{albumId}", h.handleUpdateAlbum)
+		pr.Delete("/v1/gallery/albums/{albumId}", h.handleDeleteAlbum)
+		pr.Post("/v1/gallery/albums/{albumId}/items", h.handleAddAlbumItems)
+		pr.Delete("/v1/gallery/albums/{albumId}/items", h.handleRemoveAlbumItems)
+
+		pr.Get("/v1/gallery/albums/{albumId}/shares", h.handleListAlbumShares)
+		pr.Post("/v1/gallery/albums/{albumId}/shares", h.handleCreateAlbumShare)
+		pr.Delete("/v1/gallery/albums/shares/{shareId}", h.handleRevokeAlbumShare)
+
+		pr.Get("/v1/gallery/import/dialogs", h.handleListDialogs)
+		pr.Post("/v1/gallery/import/start", h.handleStartImport)
+		pr.Get("/v1/gallery/import/status", h.handleImportStatus)
+		pr.Post("/v1/gallery/import/cancel", h.handleCancelImport)
+
+		pr.Get("/v1/gallery/tunnel/status", h.handleTunnelStatus)
+		pr.Post("/v1/gallery/tunnel/start", h.handleTunnelStart)
+		pr.Post("/v1/gallery/tunnel/stop", h.handleTunnelStop)
+		pr.Post("/v1/gallery/tunnel/public-url", h.handleTunnelPublicURL)
+	})
 
 	h.router = r
 	return h
@@ -437,6 +472,84 @@ func (h *HTTPHandler) handleCancelImport(w http.ResponseWriter, r *http.Request)
 	}
 	userID := userIDFromRequest(r)
 	writeJSON(w, http.StatusOK, map[string]any{"cancelled": h.importer.Cancel(userID)})
+}
+
+// --- Tunnel & Reverse Proxy Auto-Detect Handlers ---
+
+func (h *HTTPHandler) handleTunnelStatus(w http.ResponseWriter, r *http.Request) {
+	if h.tunnel == nil {
+		writeJSONError(w, http.StatusServiceUnavailable, "tunnel_unavailable", "Tunnel manager is unavailable.")
+		return
+	}
+	writeJSON(w, http.StatusOK, h.tunnel.Status(r))
+}
+
+func (h *HTTPHandler) handleTunnelStart(w http.ResponseWriter, r *http.Request) {
+	if h.tunnel == nil {
+		writeJSONError(w, http.StatusServiceUnavailable, "tunnel_unavailable", "Tunnel manager is unavailable.")
+		return
+	}
+	var body struct {
+		Mode      string `json:"mode"` // "quick" | "token"
+		Token     string `json:"token"`
+		PublicURL string `json:"publicUrl"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&body)
+	var (
+		st  TunnelStatus
+		err error
+	)
+	if strings.EqualFold(strings.TrimSpace(body.Mode), "token") {
+		st, err = h.tunnel.StartToken(r.Context(), body.Token, body.PublicURL)
+	} else {
+		st, err = h.tunnel.StartQuick(r.Context())
+	}
+	if err != nil {
+		switch {
+		case errors.Is(err, ErrCloudflaredMissing):
+			writeJSONError(w, http.StatusPreconditionFailed, "cloudflared_missing", "cloudflared is not installed on this host. Install it or run behind Traefik/Docker.")
+		case errors.Is(err, ErrTunnelRunning):
+			writeJSONError(w, http.StatusConflict, "tunnel_running", "A tunnel is already running.")
+		case errors.Is(err, ErrInvalidInput):
+			writeJSONError(w, http.StatusBadRequest, "invalid_tunnel_input", "Provide a valid Cloudflare Tunnel token and optional public URL.")
+		default:
+			writeJSONError(w, http.StatusInternalServerError, "tunnel_start_error", err.Error())
+		}
+		return
+	}
+	// Re-evaluate status with current request context for detected proxy fields.
+	st = h.tunnel.Status(r)
+	writeJSON(w, http.StatusOK, st)
+}
+
+func (h *HTTPHandler) handleTunnelStop(w http.ResponseWriter, r *http.Request) {
+	if h.tunnel != nil {
+		h.tunnel.Stop()
+	}
+	if h.tunnel != nil {
+		writeJSON(w, http.StatusOK, h.tunnel.Status(r))
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"running": false})
+}
+
+func (h *HTTPHandler) handleTunnelPublicURL(w http.ResponseWriter, r *http.Request) {
+	if h.tunnel == nil {
+		writeJSONError(w, http.StatusServiceUnavailable, "tunnel_unavailable", "Tunnel manager is unavailable.")
+		return
+	}
+	var body struct {
+		PublicURL string `json:"publicUrl"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid_json", "Invalid request body.")
+		return
+	}
+	if err := h.tunnel.SetCustomPublicURL(body.PublicURL); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid_url", "Public URL must start with http:// or https:// and include a hostname.")
+		return
+	}
+	writeJSON(w, http.StatusOK, h.tunnel.Status(r))
 }
 
 func writeJSON(w http.ResponseWriter, status int, payload any) {

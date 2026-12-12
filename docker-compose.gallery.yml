@@ -59,6 +59,14 @@ services:
       - thumb_cache:/var/cache/teldrive
     mem_limit: 1280m
     cpus: 1.5
+    # Optional: Uncomment below if running behind Traefik on your VPS
+    # (Teldrive Gallery automatically detects Traefik X-Forwarded-* headers for share links!)
+    # labels:
+    #   - "traefik.enable=true"
+    #   - "traefik.http.routers.teldrive-gallery.rule=Host(`gallery.yourdomain.com`)"
+    #   - "traefik.http.routers.teldrive-gallery.entrypoints=websecure"
+    #   - "traefik.http.routers.teldrive-gallery.tls.certresolver=letsencrypt"
+    #   - "traefik.http.services.teldrive-gallery.loadbalancer.server.port=8080"
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/health/live || exit 1"]
       interval: 20s

@@ -5,8 +5,10 @@ import { useState } from "react";
 import { toast } from "sonner";
 import { userMessage } from "@/api/errors";
 import { deleteAlbum, getAlbum, updateAlbum } from "@/features/gallery/api";
+import { AlbumShareDialog } from "@/features/gallery/album-share-dialog";
 import { TimelineGrid } from "@/features/gallery/timeline-grid";
 import ChevronLeftIcon from "~icons/gravity-ui/chevron-left";
+import ShareIcon from "~icons/gravity-ui/arrow-shape-turn-up-right";
 import TrashIcon from "~icons/gravity-ui/trash-bin";
 
 export const Route = createFileRoute("/albums_/$albumId")({
@@ -18,6 +20,7 @@ function AlbumDetailPage() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [editing, setEditing] = useState(false);
+  const [shareOpen, setShareOpen] = useState(false);
   const [titleDraft, setTitleDraft] = useState("");
   const [descDraft, setDescDraft] = useState("");
 
@@ -105,6 +108,10 @@ function AlbumDetailPage() {
 
       {album && !editing && (
         <div className="flex items-center gap-2">
+          <Button size="sm" variant="primary" className="rounded-full px-3.5" onPress={() => setShareOpen(true)}>
+            <ShareIcon className="size-3.5" />
+            Share Album
+          </Button>
           <Button
             size="sm"
             variant="ghost"
@@ -125,5 +132,17 @@ function AlbumDetailPage() {
     </div>
   );
 
-  return <TimelineGrid albumId={albumId} headerSlot={header} />;
+  return (
+    <>
+      <TimelineGrid albumId={albumId} headerSlot={header} />
+      {album && (
+        <AlbumShareDialog
+          albumId={album.id}
+          albumTitle={album.title}
+          open={shareOpen}
+          onClose={() => setShareOpen(false)}
+        />
+      )}
+    </>
+  );
 }

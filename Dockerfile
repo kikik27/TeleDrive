@@ -22,12 +22,16 @@ RUN CGO_ENABLED=0 go build -trimpath \
     -ldflags "-s -w -X main.version=${VERSION} -X main.commit=${COMMIT} -X main.date=${BUILD_DATE}" \
     -o /out/teldrive ./cmd/teldrive
 
-# Alpine runtime with ffmpeg for low-memory (concurrency=1) video poster thumbnails.
+# Official cloudflared binary for optional 1-click Tunnel from the web UI
+FROM cloudflare/cloudflared:latest AS cloudflared
+
+# Alpine runtime with ffmpeg (video thumbs) + cloudflared (optional quick/named tunnel).
 FROM alpine:3.21
 RUN apk add --no-cache ca-certificates tzdata ffmpeg \
     && adduser -D -H -u 65532 teldrive \
     && mkdir -p /etc/teldrive \
     && chown -R 65532:65532 /etc/teldrive
+COPY --from=cloudflared /usr/local/bin/cloudflared /usr/local/bin/cloudflared
 COPY --from=build --chown=65532:65532 /out/cache/ /var/cache/teldrive/
 ENV TELDRIVE_CACHE_IMAGES_DIRECTORY=/var/cache/teldrive/images
 ENV GOMEMLIMIT=1100MiB
