@@ -9,6 +9,7 @@ import {
   type DuplicateGroup,
   fetchCameras,
   fetchDuplicates,
+  fetchGalleryStats,
   fetchPlaces,
   formatBytes,
   mediaThumbUrl,
@@ -90,14 +91,24 @@ function ExplorePage() {
   const [rescanning, setRescanning] = useState(false);
   const [cleaningKey, setCleaningKey] = useState<string | null>(null);
 
+  const statsQuery = useQuery({
+    queryKey: ["gallery", "stats"],
+    queryFn: fetchGalleryStats,
+    refetchInterval: (q) => ((q.state.data?.pendingIndex ?? 0) > 0 ? 4000 : false),
+  });
+
+  const pendingIndex = statsQuery.data?.pendingIndex ?? 0;
+
   const placesQuery = useQuery({
     queryKey: ["gallery", "places"],
     queryFn: fetchPlaces,
+    refetchInterval: pendingIndex > 0 ? 6000 : false,
   });
 
   const camerasQuery = useQuery({
     queryKey: ["gallery", "cameras"],
     queryFn: fetchCameras,
+    refetchInterval: pendingIndex > 0 ? 8000 : false,
   });
 
   const duplicatesQuery = useQuery({
@@ -157,10 +168,17 @@ function ExplorePage() {
           isDisabled={rescanning}
           onPress={() => void handleRescanGPS()}
         >
-          <RefreshIcon className={cn("size-4", rescanning && "animate-spin")} />
-          Scan Existing Media for GPS
+          <RefreshIcon className={cn("size-4", (rescanning || pendingIndex > 0) && "animate-spin")} />
+          {pendingIndex > 0 ? `Scanning (${pendingIndex} left)…` : "Scan Existing Media for GPS"}
         </Button>
       </div>
+
+      {pendingIndex > 0 && (
+        <div className="rounded-2xl border border-accent/30 bg-accent/10 px-4 py-3 text-xs text-foreground">
+          <strong>Scanning media metadata &amp; GPS in background:</strong>{" "}
+          <span>{pendingIndex} files remaining (photos are scanned first; this page refreshes automatically).</span>
+        </div>
+      )}
 
       {/* Places Section */}
       <section className="space-y-4">

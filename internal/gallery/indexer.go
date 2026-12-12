@@ -358,25 +358,28 @@ func (idx *Indexer) indexVideo(ctx context.Context, job PendingMediaJob) {
 	}
 
 	outPath := idx.VideoThumbPath(job.UserID, job.FileID)
-	tmpPath := outPath + ".tmp"
-	_ = os.Remove(tmpPath)
+	// Skip re-encoding poster if a valid cached WebP already exists on disk (e.g. during GPS rescan).
+	if st, statErr := os.Stat(outPath); statErr != nil || st.Size() == 0 {
+		tmpPath := outPath + ".tmp"
+		_ = os.Remove(tmpPath)
 
-	// Try extracting frame at 1s first (skips black fade-in), fallback to 0s for ultra-short clips.
-	if err := idx.extractVideoPoster(jobCtx, streamURL, "00:00:01", tmpPath); err != nil {
-		if retryErr := idx.extractVideoPoster(jobCtx, streamURL, "00:00:00", tmpPath); retryErr != nil {
+		// Try extracting frame at 1s first (skips black fade-in), fallback to 0s for ultra-short clips.
+		if err := idx.extractVideoPoster(jobCtx, streamURL, "00:00:01", tmpPath); err != nil {
+			if retryErr := idx.extractVideoPoster(jobCtx, streamURL, "00:00:00", tmpPath); retryErr != nil {
+				_ = os.Remove(tmpPath)
+				errMsg := retryErr.Error()
+				update.ThumbStatus = ThumbStatusFailed
+				update.ThumbError = &errMsg
+				_ = idx.store.UpsertMetadata(ctx, update)
+				return
+			}
+		}
+		if err := os.Rename(tmpPath, outPath); err != nil {
 			_ = os.Remove(tmpPath)
-			errMsg := retryErr.Error()
+			errMsg := err.Error()
 			update.ThumbStatus = ThumbStatusFailed
 			update.ThumbError = &errMsg
-			_ = idx.store.UpsertMetadata(ctx, update)
-			return
 		}
-	}
-	if err := os.Rename(tmpPath, outPath); err != nil {
-		_ = os.Remove(tmpPath)
-		errMsg := err.Error()
-		update.ThumbStatus = ThumbStatusFailed
-		update.ThumbError = &errMsg
 	}
 
 	if err := idx.store.UpsertMetadata(ctx, update); err != nil {

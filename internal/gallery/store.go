@@ -393,7 +393,7 @@ func (s *Store) NextPendingMedia(ctx context.Context, limit int) ([]PendingMedia
 		WHERE m.thumb_status = 'pending'
 			AND f.status = 'active'
 			AND f.kind = 'file'
-		ORDER BY m.created_at DESC
+		ORDER BY (m.media_type = 'photo') DESC, m.created_at DESC
 		LIMIT $1
 	`, metaTbl, filesTbl), limit)
 	if err != nil {
