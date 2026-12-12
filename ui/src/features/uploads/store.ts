@@ -50,6 +50,7 @@ type UploadState = {
   tasks: UploadTask[];
   enqueue: (sources: UploadSource[], parentId?: string, path?: string) => void;
   retry: (taskId: string) => void;
+  resumeWithFile: (taskId: string, file: File) => void;
   pause: (taskId: string) => void;
   cancel: (taskId: string) => Promise<void>;
   remove: (taskId: string) => void;
@@ -58,19 +59,58 @@ type UploadState = {
 };
 
 const legacyStorageKey = "teldrive.uploads.v3";
+const storageKey = "teldrive.gallery.uploads.v1";
 const files = new Map<string, File>();
 const controllers = new Map<string, AbortController>();
 const folderResolutions = new Map<string, Promise<string>>();
 let active = 0;
 
-function discardLegacyPersistedTasks() {
+export function hasUploadFile(taskId: string) {
+  return files.has(taskId);
+}
+
+function loadPersistedTasks(): UploadTask[] {
   try {
     localStorage.removeItem(legacyStorageKey);
+    const raw = localStorage.getItem(storageKey);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as UploadTask[];
+    if (!Array.isArray(parsed)) return [];
+    return parsed.slice(-100).map((task) => {
+      if (task.status === "running" || task.status === "queued") {
+        return {
+          ...task,
+          status: "paused" as const,
+          error: "Interrupted by page reload — click Resume to re-select this file and continue.",
+        };
+      }
+      return task;
+    });
   } catch {
-    // Storage can be unavailable in hardened browser contexts. The in-memory queue remains ephemeral.
+    return [];
   }
 }
-discardLegacyPersistedTasks();
+
+function persistTasks(tasks: UploadTask[]) {
+  try {
+    const trimmed = tasks.slice(-100);
+    if (trimmed.length === 0) localStorage.removeItem(storageKey);
+    else localStorage.setItem(storageKey, JSON.stringify(trimmed));
+  } catch {
+    // Ignore storage quota or hardened browser contexts.
+  }
+}
+
+if (typeof window !== "undefined") {
+  window.addEventListener("beforeunload", (event) => {
+    const hasActive = useUploadStore
+      .getState()
+      .tasks.some((t) => t.status === "running" || t.status === "queued");
+    if (!hasActive) return;
+    event.preventDefault();
+    event.returnValue = "";
+  });
+}
 
 function normalizeUploadSource(source: UploadSource): UploadItem {
   if ("file" in source) return source;
@@ -78,7 +118,7 @@ function normalizeUploadSource(source: UploadSource): UploadItem {
 }
 
 export const useUploadStore = create<UploadState>((set, get) => ({
-  tasks: [],
+  tasks: loadPersistedTasks(),
   enqueue(input, parentId, path = "/") {
     const batchId = newClientId();
     const sources = input.map(normalizeUploadSource);
@@ -111,17 +151,37 @@ export const useUploadStore = create<UploadState>((set, get) => ({
     });
     const tasks = [...get().tasks, ...added];
     set({ tasks });
+    persistTasks(tasks);
     queueMicrotask(schedule);
   },
   retry(taskId) {
     if (!files.has(taskId)) {
       get().patchTask(taskId, {
-        status: "failed",
-        error: "The original file is no longer available. Start the upload again.",
+        status: "paused",
+        error: "Click Resume again to re-select this file and continue from saved parts.",
       });
       return;
     }
     get().patchTask(taskId, { status: "queued", error: undefined });
+    queueMicrotask(schedule);
+  },
+  resumeWithFile(taskId, file) {
+    const task = get().tasks.find((item) => item.id === taskId);
+    if (!task) return;
+    // If file size differs from the original session, start a fresh session cleanly.
+    const sameFile = file.size === task.size;
+    files.set(taskId, file);
+    get().patchTask(taskId, {
+      name: file.name,
+      size: file.size,
+      mimeType: file.type || task.mimeType,
+      modTime: file.lastModified,
+      uploadId: sameFile ? task.uploadId : undefined,
+      uploadedBytes: sameFile ? task.uploadedBytes : 0,
+      progress: sameFile ? task.progress : 0,
+      status: "queued",
+      error: undefined,
+    });
     queueMicrotask(schedule);
   },
   pause(taskId) {
@@ -142,16 +202,19 @@ export const useUploadStore = create<UploadState>((set, get) => ({
     files.delete(taskId);
     const tasks = get().tasks.filter((item) => item.id !== taskId);
     set({ tasks });
+    persistTasks(tasks);
   },
   clearCompleted() {
     const tasks = get().tasks.filter(
       (item) => item.status !== "completed" && item.status !== "cancelled",
     );
     set({ tasks });
+    persistTasks(tasks);
   },
   patchTask(taskId, patch) {
     const tasks = get().tasks.map((item) => (item.id === taskId ? { ...item, ...patch } : item));
     set({ tasks });
+    persistTasks(tasks);
   },
 }));
 
@@ -436,12 +499,14 @@ async function runTask(taskId: string) {
 
 function refreshUploadedFiles() {
   const queryClient = getQueryClient();
-  // Refresh active listings and mark other directories stale for the next visit.
-  // Refetch failures must not turn a successfully completed upload into a failure.
+  // Trigger background EXIF/video thumbnail indexing for newly uploaded media.
+  void apiFetch("/v1/gallery/index", { method: "POST" }).catch(() => undefined);
+  // Refresh active listings & Immich-style gallery timelines without failing uploads.
   void Promise.all([
     queryClient.invalidateQueries({ queryKey: ["get", "/v1/files"] }),
     queryClient.invalidateQueries({ queryKey: ["get", "/v1/files/{fileId}"] }),
     queryClient.invalidateQueries({ queryKey: ["get", "/v1/files/statistics/drive"] }),
+    queryClient.invalidateQueries({ queryKey: ["gallery"] }),
   ]).catch(() => undefined);
 }
 

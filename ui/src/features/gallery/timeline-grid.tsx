@@ -32,18 +32,25 @@ import { MediaLightbox } from "./media-lightbox";
 
 type MediaFilter = "all" | "photo" | "video";
 
+type MarqueeRect = {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+};
+
 function MediaTile({
   item,
   selected,
   selectionMode,
-  onOpen,
-  onToggleSelect,
+  onTileClick,
+  onCheckboxClick,
 }: {
   item: GalleryMediaItem;
   selected: boolean;
   selectionMode: boolean;
-  onOpen: () => void;
-  onToggleSelect: () => void;
+  onTileClick: (event: React.MouseEvent) => void;
+  onCheckboxClick: (event: React.MouseEvent) => void;
 }) {
   const [thumbFailed, setThumbFailed] = useState(false);
   const [loaded, setLoaded] = useState(false);
@@ -65,14 +72,15 @@ function MediaTile({
 
   return (
     <div
+      data-gallery-item-id={item.fileId}
       className={cn(
-        "group relative aspect-square overflow-hidden rounded-xl bg-default/25 transition-all duration-150",
+        "group relative aspect-square select-none overflow-hidden rounded-xl bg-default/25 transition-all duration-150",
         selected ? "ring-2 ring-accent ring-offset-2 ring-offset-background" : "hover:brightness-95",
       )}
     >
       <button
         type="button"
-        onClick={() => (selectionMode ? onToggleSelect() : onOpen())}
+        onClick={onTileClick}
         className="relative block size-full cursor-pointer text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
       >
         {!thumbFailed ? (
@@ -80,12 +88,13 @@ function MediaTile({
             src={thumbUrl}
             srcSet={item.mediaType === "photo" ? `${thumbUrl} 1x, ${thumb2xUrl} 2x` : undefined}
             alt={item.name}
+            draggable={false}
             loading="lazy"
             decoding="async"
             onLoad={() => setLoaded(true)}
             onError={() => setThumbFailed(true)}
             className={cn(
-              "size-full object-cover transition duration-300 group-hover:scale-[1.03]",
+              "pointer-events-none size-full object-cover transition duration-300 group-hover:scale-[1.03]",
               loaded ? "opacity-100" : "opacity-0",
             )}
           />
@@ -115,16 +124,19 @@ function MediaTile({
       {/* Multi-select checkbox */}
       <button
         type="button"
+        data-no-marquee
         aria-label={selected ? `Deselect ${item.name}` : `Select ${item.name}`}
         onClick={(e) => {
           e.stopPropagation();
-          onToggleSelect();
+          onCheckboxClick(e);
         }}
         className={cn(
           "absolute left-2 top-2 z-10 flex size-6 items-center justify-center rounded-full border transition",
           selected
             ? "border-accent bg-accent text-accent-foreground opacity-100 shadow"
-            : "border-white/70 bg-black/40 text-white opacity-0 group-hover:opacity-100",
+            : selectionMode
+              ? "border-white/80 bg-black/45 text-white opacity-90"
+              : "border-white/70 bg-black/40 text-white opacity-0 group-hover:opacity-100",
         )}
       >
         {selected && <CheckIcon className="size-3.5" />}
@@ -147,6 +159,9 @@ export function TimelineGrid({
   const enqueueUploads = useUploadStore((s) => s.enqueue);
   const uploadInputRef = useRef<HTMLInputElement>(null);
   const loadMoreRef = useRef<HTMLDivElement>(null);
+  const gridAreaRef = useRef<HTMLDivElement>(null);
+  const anchorIndexRef = useRef<number | null>(null);
+  const justDraggedRef = useRef(false);
 
   const [mediaType, setMediaType] = useState<MediaFilter>("all");
   const [bookmarkedOnly, setBookmarkedOnly] = useState(initialBookmarked);
@@ -154,6 +169,7 @@ export function TimelineGrid({
   const [search, setSearch] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const [marquee, setMarquee] = useState<MarqueeRect | null>(null);
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
   const [albumPickerOpen, setAlbumPickerOpen] = useState(false);
   const [newAlbumName, setNewAlbumName] = useState("");
@@ -249,13 +265,147 @@ export function TimelineGrid({
     ]);
   };
 
-  const toggleSelect = (fileId: string) => {
+  const selectRangeOrToggle = (flatIndex: number, shiftKey: boolean) => {
+    const target = allItems[flatIndex];
+    if (!target) return;
+
+    if (shiftKey && anchorIndexRef.current !== null) {
+      const start = Math.min(anchorIndexRef.current, flatIndex);
+      const end = Math.max(anchorIndexRef.current, flatIndex);
+      setSelectedIds((prev) => {
+        const next = new Set(prev);
+        for (let i = start; i <= end; i++) {
+          const entry = allItems[i];
+          if (entry) next.add(entry.fileId);
+        }
+        return next;
+      });
+      return;
+    }
+
+    anchorIndexRef.current = flatIndex;
     setSelectedIds((prev) => {
       const next = new Set(prev);
-      if (next.has(fileId)) next.delete(fileId);
-      else next.add(fileId);
+      if (next.has(target.fileId)) next.delete(target.fileId);
+      else next.add(target.fileId);
       return next;
     });
+  };
+
+  const handleTileClick = (flatIndex: number, event: React.MouseEvent) => {
+    if (justDraggedRef.current) {
+      justDraggedRef.current = false;
+      return;
+    }
+    if (event.shiftKey || event.ctrlKey || event.metaKey || selectedIds.size > 0) {
+      event.preventDefault();
+      selectRangeOrToggle(flatIndex, event.shiftKey);
+      return;
+    }
+    setLightboxIndex(flatIndex);
+  };
+
+  const handleCheckboxClick = (flatIndex: number, event: React.MouseEvent) => {
+    selectRangeOrToggle(flatIndex, event.shiftKey);
+  };
+
+  const toggleSelectDay = (dayItems: { item: GalleryMediaItem; flatIndex: number }[]) => {
+    const ids = dayItems.map((entry) => entry.item.fileId);
+    const allSelected = ids.every((id) => selectedIds.has(id));
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (allSelected) {
+        for (const id of ids) next.delete(id);
+      } else {
+        for (const id of ids) next.add(id);
+      }
+      return next;
+    });
+    if (dayItems.length > 0) {
+      anchorIndexRef.current = dayItems[dayItems.length - 1].flatIndex;
+    }
+  };
+
+  // Keyboard shortcuts: Ctrl/Cmd+A (select all loaded), Escape (clear selection)
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (lightboxIndex !== null || albumPickerOpen) return;
+      const target = event.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "a") {
+        if (allItems.length === 0) return;
+        event.preventDefault();
+        setSelectedIds(new Set(allItems.map((i) => i.fileId)));
+      } else if (event.key === "Escape" && selectedIds.size > 0) {
+        event.preventDefault();
+        setSelectedIds(new Set());
+        anchorIndexRef.current = null;
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [albumPickerOpen, allItems, lightboxIndex, selectedIds.size]);
+
+  // Windows Explorer-style drag marquee selection box
+  const handleGridPointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0 || lightboxIndex !== null || albumPickerOpen) return;
+    const target = event.target as HTMLElement | null;
+    if (target?.closest("[data-no-marquee], input, select, textarea, a")) return;
+
+    const startX = event.clientX;
+    const startY = event.clientY;
+    const additive = event.ctrlKey || event.metaKey || event.shiftKey;
+    const baseSelection = additive ? new Set(selectedIds) : new Set<string>();
+    let activeDrag = false;
+
+    const onPointerMove = (moveEvent: PointerEvent) => {
+      const dx = moveEvent.clientX - startX;
+      const dy = moveEvent.clientY - startY;
+      if (!activeDrag && Math.hypot(dx, dy) < 8) return;
+      activeDrag = true;
+
+      const left = Math.min(startX, moveEvent.clientX);
+      const top = Math.min(startY, moveEvent.clientY);
+      const right = Math.max(startX, moveEvent.clientX);
+      const bottom = Math.max(startY, moveEvent.clientY);
+      setMarquee({ left, top, width: right - left, height: bottom - top });
+
+      const container = gridAreaRef.current;
+      if (!container) return;
+      const next = new Set(baseSelection);
+      const tiles = container.querySelectorAll<HTMLElement>("[data-gallery-item-id]");
+      tiles.forEach((tile) => {
+        const rect = tile.getBoundingClientRect();
+        const intersects =
+          rect.right >= left && rect.left <= right && rect.bottom >= top && rect.top <= bottom;
+        const id = tile.dataset.galleryItemId;
+        if (intersects && id) next.add(id);
+      });
+      setSelectedIds(next);
+    };
+
+    const onPointerUp = () => {
+      window.removeEventListener("pointermove", onPointerMove);
+      window.removeEventListener("pointerup", onPointerUp);
+      if (activeDrag) {
+        justDraggedRef.current = true;
+        window.setTimeout(() => {
+          justDraggedRef.current = false;
+        }, 0);
+      }
+      setMarquee(null);
+    };
+
+    window.addEventListener("pointermove", onPointerMove);
+    window.addEventListener("pointerup", onPointerUp);
   };
 
   const handleUploadFiles = (fileList: FileList | File[]) => {
@@ -516,10 +666,16 @@ export function TimelineGrid({
 
       {/* Multi-select Sticky Action Bar */}
       {selectionCount > 0 && (
-        <div className="sticky top-0 z-30 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-accent/30 bg-surface/95 px-4 py-2.5 shadow-lg backdrop-blur-md">
-          <span className="text-sm font-semibold">
-            {selectionCount} selected
-          </span>
+        <div
+          data-no-marquee
+          className="sticky top-0 z-30 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-accent/30 bg-surface/95 px-4 py-2.5 shadow-lg backdrop-blur-md"
+        >
+          <div className="flex flex-wrap items-center gap-3">
+            <span className="text-sm font-semibold">{selectionCount} selected</span>
+            <span className="hidden text-xs text-muted md:inline">
+              Drag box · Shift+Click range · Ctrl+Click · Ctrl+A
+            </span>
+          </div>
           <div className="flex flex-wrap items-center gap-2">
             <Button size="sm" variant="secondary" onPress={() => setAlbumPickerOpen(true)}>
               <FolderPlusIcon className="size-4" />
@@ -543,16 +699,40 @@ export function TimelineGrid({
               <TrashIcon className="size-4" />
               Trash
             </Button>
-            <Button size="sm" variant="ghost" onPress={() => setSelectedIds(new Set())}>
+            <Button
+              size="sm"
+              variant="ghost"
+              onPress={() => {
+                setSelectedIds(new Set());
+                anchorIndexRef.current = null;
+              }}
+            >
               Clear
             </Button>
           </div>
         </div>
       )}
 
+      {/* Explorer Drag Marquee Overlay */}
+      {marquee && (
+        <div
+          className="pointer-events-none fixed z-40 rounded-md border-2 border-accent bg-accent/15 shadow-sm"
+          style={{
+            left: marquee.left,
+            top: marquee.top,
+            width: marquee.width,
+            height: marquee.height,
+          }}
+        />
+      )}
+
       {/* Main Timeline + Right-Rail Month Scrubber */}
       <div className="flex min-h-0 flex-1 gap-6">
-        <div className="min-w-0 flex-1 space-y-7 pb-12">
+        <div
+          ref={gridAreaRef}
+          onPointerDown={handleGridPointerDown}
+          className="min-w-0 flex-1 select-none space-y-7 pb-12"
+        >
           {timelineQuery.isLoading ? (
             <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
               {Array.from({ length: 18 }).map((_, i) => (
@@ -573,28 +753,52 @@ export function TimelineGrid({
               </p>
             </div>
           ) : (
-            groupedDays.map((group) => (
-              <section key={group.key} className="space-y-2.5">
-                <div className="flex items-baseline justify-between">
-                  <h2 className="text-sm font-semibold tracking-tight text-foreground">
-                    {group.label}
-                  </h2>
-                  <span className="text-xs text-muted">{group.items.length}</span>
-                </div>
-                <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
-                  {group.items.map(({ item, flatIndex }) => (
-                    <MediaTile
-                      key={item.fileId}
-                      item={item}
-                      selected={selectedIds.has(item.fileId)}
-                      selectionMode={selectionCount > 0}
-                      onOpen={() => setLightboxIndex(flatIndex)}
-                      onToggleSelect={() => toggleSelect(item.fileId)}
-                    />
-                  ))}
-                </div>
-              </section>
-            ))
+            groupedDays.map((group) => {
+              const allDaySelected =
+                group.items.length > 0 && group.items.every(({ item }) => selectedIds.has(item.fileId));
+              return (
+                <section key={group.key} className="space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2.5">
+                      <button
+                        type="button"
+                        data-no-marquee
+                        onClick={() => toggleSelectDay(group.items)}
+                        aria-label={
+                          allDaySelected
+                            ? `Deselect all items from ${group.label}`
+                            : `Select all items from ${group.label}`
+                        }
+                        className={cn(
+                          "flex size-5 items-center justify-center rounded-full border transition",
+                          allDaySelected
+                            ? "border-accent bg-accent text-accent-foreground"
+                            : "border-border text-transparent hover:border-accent/60 hover:text-muted",
+                        )}
+                      >
+                        <CheckIcon className="size-3" />
+                      </button>
+                      <h2 className="text-sm font-semibold tracking-tight text-foreground">
+                        {group.label}
+                      </h2>
+                    </div>
+                    <span className="text-xs text-muted">{group.items.length}</span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
+                    {group.items.map(({ item, flatIndex }) => (
+                      <MediaTile
+                        key={item.fileId}
+                        item={item}
+                        selected={selectedIds.has(item.fileId)}
+                        selectionMode={selectionCount > 0}
+                        onTileClick={(event) => handleTileClick(flatIndex, event)}
+                        onCheckboxClick={(event) => handleCheckboxClick(flatIndex, event)}
+                      />
+                    ))}
+                  </div>
+                </section>
+              );
+            })
           )}
 
           {/* Infinite Scroll Sentinel */}

@@ -1,7 +1,7 @@
 import { Button, Card, Chip, ProgressBar } from "@heroui/react";
-import { type CSSProperties, useState } from "react";
+import { type CSSProperties, useRef, useState } from "react";
 import { Button as AriaButton, Tree, TreeItem, TreeItemContent } from "react-aria-components";
-import { type UploadTask, useUploadStore } from "@/features/uploads/store";
+import { hasUploadFile, type UploadTask, useUploadStore } from "@/features/uploads/store";
 import { FileTypeIcon } from "@/features/files/file-type-icon";
 import { useAppLocale } from "@/lib/locale";
 import { useFormatBytes } from "@/lib/format";
@@ -94,12 +94,32 @@ function summarize(tasks: UploadTask[]) {
 function TaskActions({ task }: { task: UploadTask }) {
   const pause = useUploadStore((state) => state.pause);
   const retry = useUploadStore((state) => state.retry);
+  const resumeWithFile = useUploadStore((state) => state.resumeWithFile);
   const cancel = useUploadStore((state) => state.cancel);
   const remove = useUploadStore((state) => state.remove);
+  const resumeInputRef = useRef<HTMLInputElement>(null);
   const { t } = useAppLocale();
+
+  const handleResume = () => {
+    if (hasUploadFile(task.id)) {
+      retry(task.id);
+    } else {
+      resumeInputRef.current?.click();
+    }
+  };
 
   return (
     <div className="ml-auto flex shrink-0 items-center gap-0.5">
+      <input
+        ref={resumeInputRef}
+        type="file"
+        className="hidden"
+        onChange={(event) => {
+          const picked = event.target.files?.[0];
+          if (picked) resumeWithFile(task.id, picked);
+          event.target.value = "";
+        }}
+      />
       {task.status === "running" && (
         <Button
           isIconOnly
@@ -117,7 +137,7 @@ function TaskActions({ task }: { task: UploadTask }) {
           size="sm"
           variant="ghost"
           aria-label={t("uploads.resumeName", { name: task.name })}
-          onPress={() => retry(task.id)}
+          onPress={handleResume}
         >
           <PlayIcon className="size-3.5" />
         </Button>
