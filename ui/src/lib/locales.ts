@@ -38,6 +38,7 @@ export const STRINGS: Record<AppLocale, Record<string, string>> = {
     "browser.notEncrypted": "Not encrypted",
     "nav.photos": "Photos",
     "nav.albums": "Albums",
+    "nav.explore": "Explore",
     "nav.import": "Import TG",
     "nav.tunnel": "Tunnel & Share",
     "nav.files": "Files",

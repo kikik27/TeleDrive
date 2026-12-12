@@ -16,6 +16,12 @@ export type GalleryMediaItem = {
   durationMs?: number;
   cameraMake?: string;
   cameraModel?: string;
+  latitude?: number;
+  longitude?: number;
+  locationCity?: string;
+  locationRegion?: string;
+  locationCountry?: string;
+  archived?: boolean;
   bookmarked: boolean;
   thumbStatus: ThumbStatus;
   generation: number;
@@ -119,12 +125,64 @@ export type TunnelStatus = {
   allowedUsersCount: number;
 };
 
+export type AlbumSuggestion = {
+  clusterKey: string;
+  suggestedTitle: string;
+  locationLabel?: string;
+  startDate: string;
+  endDate: string;
+  photoCount: number;
+  videoCount: number;
+  totalCount: number;
+  fileIds: string[];
+  previewItems: GalleryMediaItem[];
+};
+
+export type PlaceSummary = {
+  city: string;
+  region?: string;
+  country?: string;
+  itemCount: number;
+  coverFileId?: string;
+  coverName?: string;
+  coverType?: MediaType;
+  latitude?: number;
+  longitude?: number;
+  latestAt: string;
+};
+
+export type CameraSummary = {
+  make?: string;
+  model: string;
+  itemCount: number;
+};
+
+export type MemoryGroup = {
+  key: string;
+  title: string;
+  subtitle: string;
+  yearsAgo: number;
+  itemCount: number;
+  items: GalleryMediaItem[];
+};
+
+export type DuplicateGroup = {
+  key: string;
+  reason: "exact_hash" | "name_size";
+  size: number;
+  savingsBytes: number;
+  items: GalleryMediaItem[];
+};
+
 export type TimelineParams = {
   cursor?: string;
   limit?: number;
   mediaType?: "all" | "photo" | "video";
   bookmarked?: boolean;
+  archived?: boolean;
   bucket?: string;
+  place?: string;
+  camera?: string;
   albumId?: string;
   q?: string;
 };
@@ -147,7 +205,10 @@ export function fetchTimeline(params: TimelineParams): Promise<TimelineResponse>
   if (params.limit) sp.set("limit", String(params.limit));
   if (params.mediaType && params.mediaType !== "all") sp.set("mediaType", params.mediaType);
   if (params.bookmarked) sp.set("bookmarked", "true");
+  if (params.archived) sp.set("archived", "true");
   if (params.bucket) sp.set("bucket", params.bucket);
+  if (params.place) sp.set("place", params.place);
+  if (params.camera) sp.set("camera", params.camera);
   if (params.albumId) sp.set("albumId", params.albumId);
   if (params.q?.trim()) sp.set("q", params.q.trim());
   const qs = sp.toString();
@@ -174,8 +235,10 @@ export function fetchGalleryStats(): Promise<GalleryStats> {
   return jsonRequest<GalleryStats>("/v1/gallery/stats");
 }
 
-export function triggerGalleryIndex(): Promise<{ seeded: number; queued: boolean }> {
-  return jsonRequest("/v1/gallery/index", { method: "POST" });
+export function triggerGalleryIndex(
+  rescan = false,
+): Promise<{ seeded: number; rescanned?: number; queued: boolean }> {
+  return jsonRequest(`/v1/gallery/index${rescan ? "?rescan=true" : ""}`, { method: "POST" });
 }
 
 export async function listAlbums(): Promise<GalleryAlbum[]> {
@@ -335,6 +398,58 @@ export function setCustomPublicUrl(publicUrl: string): Promise<TunnelStatus> {
   return jsonRequest<TunnelStatus>("/v1/gallery/tunnel/public-url", {
     method: "POST",
     body: JSON.stringify({ publicUrl }),
+  });
+}
+
+// --- Smart Immich Features: Suggestions, Places, Cameras, Memories, Duplicates, Archive ---
+
+export async function fetchSuggestedAlbums(): Promise<AlbumSuggestion[]> {
+  const data = await jsonRequest<{ items: AlbumSuggestion[] }>("/v1/gallery/suggestions");
+  return data.items ?? [];
+}
+
+export function acceptAlbumSuggestion(payload: {
+  title: string;
+  description?: string;
+  fileIds: string[];
+}): Promise<GalleryAlbum> {
+  return jsonRequest<GalleryAlbum>("/v1/gallery/suggestions/accept", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function dismissAlbumSuggestion(clusterKey: string): Promise<void> {
+  return jsonRequest<void>("/v1/gallery/suggestions/dismiss", {
+    method: "POST",
+    body: JSON.stringify({ clusterKey }),
+  });
+}
+
+export async function fetchPlaces(): Promise<PlaceSummary[]> {
+  const data = await jsonRequest<{ items: PlaceSummary[] }>("/v1/gallery/places");
+  return data.items ?? [];
+}
+
+export async function fetchCameras(): Promise<CameraSummary[]> {
+  const data = await jsonRequest<{ items: CameraSummary[] }>("/v1/gallery/cameras");
+  return data.items ?? [];
+}
+
+export async function fetchMemories(): Promise<MemoryGroup[]> {
+  const data = await jsonRequest<{ items: MemoryGroup[] }>("/v1/gallery/memories");
+  return data.items ?? [];
+}
+
+export async function fetchDuplicates(): Promise<DuplicateGroup[]> {
+  const data = await jsonRequest<{ items: DuplicateGroup[] }>("/v1/gallery/duplicates");
+  return data.items ?? [];
+}
+
+export function setArchivedFiles(fileIds: string[], archived: boolean): Promise<{ updated: number }> {
+  return jsonRequest<{ updated: number }>("/v1/gallery/archive", {
+    method: "POST",
+    body: JSON.stringify({ fileIds, archived }),
   });
 }
 

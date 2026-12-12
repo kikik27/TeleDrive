@@ -37,6 +37,7 @@ const (
 type Indexer struct {
 	store      *Store
 	downloader *transfer.Downloader
+	geocoder   *ReverseGeocoder
 	thumbDir   string
 	ffmpegBin  string
 	ffprobeBin string
@@ -64,6 +65,7 @@ func NewIndexer(store *Store, downloader *transfer.Downloader, thumbDir string, 
 	return &Indexer{
 		store:      store,
 		downloader: downloader,
+		geocoder:   NewReverseGeocoder(),
 		thumbDir:   thumbDir,
 		ffmpegBin:  ffmpegBin,
 		ffprobeBin: ffprobeBin,
@@ -256,6 +258,24 @@ func (idx *Indexer) indexPhoto(ctx context.Context, job PendingMediaJob) {
 		modelStr := meta.CameraModel
 		update.CameraModel = &modelStr
 	}
+	if meta.Latitude != nil && meta.Longitude != nil {
+		update.Latitude = meta.Latitude
+		update.Longitude = meta.Longitude
+		if place, ok := idx.geocoder.Lookup(jobCtx, *meta.Latitude, *meta.Longitude); ok {
+			if place.City != "" {
+				c := place.City
+				update.LocationCity = &c
+			}
+			if place.Region != "" {
+				r := place.Region
+				update.LocationRegion = &r
+			}
+			if place.Country != "" {
+				co := place.Country
+				update.LocationCountry = &co
+			}
+		}
+	}
 	if err := idx.store.UpsertMetadata(ctx, update); err != nil {
 		idx.logger.Warn("gallery.upsert_photo_metadata_failed", "file_id", job.FileID, "error", err)
 	}
@@ -315,6 +335,24 @@ func (idx *Indexer) indexVideo(ctx context.Context, job PendingMediaJob) {
 			}
 			if info.CreationTime != nil {
 				update.TakenAt = info.CreationTime
+			}
+			if info.Latitude != nil && info.Longitude != nil {
+				update.Latitude = info.Latitude
+				update.Longitude = info.Longitude
+				if place, ok := idx.geocoder.Lookup(jobCtx, *info.Latitude, *info.Longitude); ok {
+					if place.City != "" {
+						c := place.City
+						update.LocationCity = &c
+					}
+					if place.Region != "" {
+						r := place.Region
+						update.LocationRegion = &r
+					}
+					if place.Country != "" {
+						co := place.Country
+						update.LocationCountry = &co
+					}
+				}
 			}
 		}
 	}
@@ -381,6 +419,8 @@ type ffprobeResult struct {
 	Height       int
 	DurationMs   int
 	CreationTime *time.Time
+	Latitude     *float64
+	Longitude    *float64
 }
 
 func (idx *Indexer) probeVideo(ctx context.Context, streamURL string) (ffprobeResult, error) {
@@ -437,10 +477,16 @@ func (idx *Indexer) probeVideo(ctx context.Context, streamURL string) (ffprobeRe
 		res.DurationMs = int(sec * 1000)
 	}
 	for k, v := range payload.Format.Tags {
-		if strings.EqualFold(k, "creation_time") {
+		kl := strings.ToLower(strings.TrimSpace(k))
+		if kl == "creation_time" {
 			if parsed, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(v)); err == nil && parsed.Year() >= 1970 {
 				utc := parsed.UTC()
 				res.CreationTime = &utc
+			}
+		} else if kl == "location" || kl == "com.apple.quicktime.location.iso6709" {
+			if lat, lon, ok := ParseISO6709Location(v); ok {
+				res.Latitude = &lat
+				res.Longitude = &lon
 			}
 		}
 	}

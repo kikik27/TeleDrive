@@ -20,6 +20,8 @@ type PhotoMetadata struct {
 	TakenAt     *time.Time
 	CameraMake  string
 	CameraModel string
+	Latitude    *float64
+	Longitude   *float64
 }
 
 // ExtractPhotoMetadata parses image dimensions and EXIF tags (DateTimeOriginal,
@@ -148,6 +150,7 @@ func parseTIFF(tiff []byte, meta *PhotoMetadata) {
 	}
 
 	var exifIFDOffset int
+	var gpsIFDOffset int
 	var fallbackDate *time.Time
 
 	walkIFD(tiff, bo, ifd0Offset, func(tag uint16, typ uint16, count uint32, valBytes []byte, rawOffset uint32) {
@@ -174,8 +177,16 @@ func parseTIFF(tiff []byte, meta *PhotoMetadata) {
 			if count == 1 && (typ == 4 || typ == 13) {
 				exifIFDOffset = int(rawOffset)
 			}
+		case 0x8825: // GPSInfoIFDPointer
+			if count == 1 && (typ == 4 || typ == 13) {
+				gpsIFDOffset = int(rawOffset)
+			}
 		}
 	})
+
+	if gpsIFDOffset > 0 && gpsIFDOffset+2 <= len(tiff) {
+		parseGPSIFD(tiff, bo, gpsIFDOffset, meta)
+	}
 
 	if exifIFDOffset > 0 && exifIFDOffset+2 <= len(tiff) {
 		var digitized *time.Time
@@ -263,6 +274,158 @@ func parseExifTime(value string) (time.Time, bool) {
 		}
 	}
 	return time.Time{}, false
+}
+
+// parseGPSIFD decodes GPSLatitude/Ref and GPSLongitude/Ref from EXIF GPS IFD.
+func parseGPSIFD(tiff []byte, bo binary.ByteOrder, offset int, meta *PhotoMetadata) {
+	var latRef, lonRef string
+	var latVals, lonVals [3]float64
+	var hasLat, hasLon bool
+
+	walkIFD(tiff, bo, offset, func(tag, typ uint16, count uint32, valBytes []byte, rawOffset uint32) {
+		switch tag {
+		case 0x0001: // GPSLatitudeRef ("N" or "S")
+			latRef = strings.ToUpper(readExifString(tiff, typ, count, valBytes, rawOffset))
+		case 0x0002: // GPSLatitude (3 RATIONALs: deg, min, sec)
+			if vals, ok := readGPSRationals(tiff, bo, typ, count, rawOffset); ok {
+				latVals = vals
+				hasLat = true
+			}
+		case 0x0003: // GPSLongitudeRef ("E" or "W")
+			lonRef = strings.ToUpper(readExifString(tiff, typ, count, valBytes, rawOffset))
+		case 0x0004: // GPSLongitude (3 RATIONALs: deg, min, sec)
+			if vals, ok := readGPSRationals(tiff, bo, typ, count, rawOffset); ok {
+				lonVals = vals
+				hasLon = true
+			}
+		}
+	})
+
+	if hasLat && hasLon {
+		lat := latVals[0] + latVals[1]/60.0 + latVals[2]/3600.0
+		lon := lonVals[0] + lonVals[1]/60.0 + lonVals[2]/3600.0
+		if latRef == "S" {
+			lat = -lat
+		}
+		if lonRef == "W" {
+			lon = -lon
+		}
+		if lat >= -90 && lat <= 90 && lon >= -180 && lon <= 180 && (lat != 0 || lon != 0) {
+			meta.Latitude = &lat
+			meta.Longitude = &lon
+		}
+	}
+}
+
+func readGPSRationals(tiff []byte, bo binary.ByteOrder, typ uint16, count uint32, rawOffset uint32) ([3]float64, bool) {
+	var out [3]float64
+	if typ != 5 || count < 3 {
+		return out, false
+	}
+	start := int(rawOffset)
+	if start < 0 || start+24 > len(tiff) {
+		return out, false
+	}
+	for i := 0; i < 3; i++ {
+		num := bo.Uint32(tiff[start+i*8 : start+i*8+4])
+		den := bo.Uint32(tiff[start+i*8+4 : start+i*8+8])
+		if den == 0 {
+			return out, false
+		}
+		out[i] = float64(num) / float64(den)
+	}
+	return out, true
+}
+
+// ParseISO6709Location parses Apple/Android/GoPro video location tags such as
+// "+35.6895+139.6917/" or "-08.5069+115.2625+210.50/".
+func ParseISO6709Location(raw string) (float64, float64, bool) {
+	s := strings.TrimSpace(strings.TrimSuffix(raw, "/"))
+	if len(s) < 6 || (s[0] != '+' && s[0] != '-') {
+		return 0, 0, false
+	}
+	// Find second sign (+/-) separating latitude and longitude
+	lonIdx := -1
+	for i := 1; i < len(s); i++ {
+		if s[i] == '+' || s[i] == '-' {
+			lonIdx = i
+			break
+		}
+	}
+	if lonIdx < 2 {
+		return 0, 0, false
+	}
+	latStr := s[:lonIdx]
+	rest := s[lonIdx:]
+	// Optional third sign for altitude
+	altIdx := -1
+	for i := 1; i < len(rest); i++ {
+		if rest[i] == '+' || rest[i] == '-' {
+			altIdx = i
+			break
+		}
+	}
+	lonStr := rest
+	if altIdx > 0 {
+		lonStr = rest[:altIdx]
+	}
+	var lat, lon float64
+	if _, err := parseFloatSimple(latStr, &lat); err != nil {
+		return 0, 0, false
+	}
+	if _, err := parseFloatSimple(lonStr, &lon); err != nil {
+		return 0, 0, false
+	}
+	if lat < -90 || lat > 90 || lon < -180 || lon > 180 || (lat == 0 && lon == 0) {
+		return 0, 0, false
+	}
+	return lat, lon, true
+}
+
+func parseFloatSimple(s string, dst *float64) (bool, error) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return false, io.ErrUnexpectedEOF
+	}
+	neg := false
+	switch s[0] {
+	case '+':
+		s = s[1:]
+	case '-':
+		neg = true
+		s = s[1:]
+	}
+	var intPart, fracPart float64
+	fracDiv := 1.0
+	seenDot := false
+	seenDigit := false
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
+		if ch == '.' && !seenDot {
+			seenDot = true
+			continue
+		}
+		if ch < '0' || ch > '9' {
+			return false, io.ErrUnexpectedEOF
+		}
+		seenDigit = true
+		d := float64(ch - '0')
+		if !seenDot {
+			intPart = intPart*10 + d
+		} else {
+			fracPart = fracPart*10 + d
+			fracDiv *= 10
+		}
+	}
+	if !seenDigit {
+		return false, io.ErrUnexpectedEOF
+	}
+	val := intPart + fracPart/fracDiv
+	if neg {
+		val = -val
+	}
+	*dst = val
+	return true, nil
 }
 
 // ReadBoundedHeader reads up to limit bytes from r without over-allocating.

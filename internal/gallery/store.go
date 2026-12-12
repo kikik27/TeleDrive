@@ -125,6 +125,24 @@ func (s *Store) Timeline(ctx context.Context, userID int64, q TimelineQuery) (Ti
 		where = append(where, "b.file_id IS NOT NULL")
 	}
 
+	if q.Archived {
+		where = append(where, "COALESCE(m.archived, FALSE) = TRUE")
+	} else if q.AlbumID == nil {
+		where = append(where, "COALESCE(m.archived, FALSE) = FALSE")
+	}
+
+	if place := strings.TrimSpace(q.Place); place != "" {
+		where = append(where, fmt.Sprintf("LOWER(COALESCE(m.location_city, '')) = LOWER($%d)", argIdx))
+		args = append(args, place)
+		argIdx++
+	}
+
+	if camera := strings.TrimSpace(q.Camera); camera != "" {
+		where = append(where, fmt.Sprintf("LOWER(COALESCE(m.camera_model, '')) = LOWER($%d)", argIdx))
+		args = append(args, camera)
+		argIdx++
+	}
+
 	if bucket := strings.TrimSpace(q.Bucket); bucket != "" {
 		start, err := time.Parse("2006-01", bucket)
 		if err != nil {
@@ -166,6 +184,12 @@ func (s *Store) Timeline(ctx context.Context, userID int64, q TimelineQuery) (Ti
 			m.duration_ms,
 			m.camera_make,
 			m.camera_model,
+			m.latitude,
+			m.longitude,
+			m.location_city,
+			m.location_region,
+			m.location_country,
+			COALESCE(m.archived, FALSE),
 			(b.file_id IS NOT NULL) AS bookmarked,
 			COALESCE(m.thumb_status, 'pending'),
 			f.generation
@@ -191,6 +215,9 @@ func (s *Store) Timeline(ctx context.Context, userID int64, q TimelineQuery) (Ti
 			&mediaTypeStr, &item.TakenAt, &item.ModTime,
 			&item.Width, &item.Height, &item.DurationMs,
 			&item.CameraMake, &item.CameraModel,
+			&item.Latitude, &item.Longitude,
+			&item.LocationCity, &item.LocationRegion, &item.LocationCountry,
+			&item.Archived,
 			&item.Bookmarked, &thumbStatusStr, &item.Generation,
 		); err != nil {
 			return TimelineResponse{}, fmt.Errorf("scan gallery item: %w", err)
@@ -388,17 +415,22 @@ func (s *Store) NextPendingMedia(ctx context.Context, limit int) ([]PendingMedia
 }
 
 type MetadataUpdate struct {
-	FileID      uuid.UUID
-	UserID      int64
-	MediaType   MediaType
-	TakenAt     *time.Time
-	Width       *int
-	Height      *int
-	DurationMs  *int
-	CameraMake  *string
-	CameraModel *string
-	ThumbStatus ThumbStatus
-	ThumbError  *string
+	FileID          uuid.UUID
+	UserID          int64
+	MediaType       MediaType
+	TakenAt         *time.Time
+	Width           *int
+	Height          *int
+	DurationMs      *int
+	CameraMake      *string
+	CameraModel     *string
+	Latitude        *float64
+	Longitude       *float64
+	LocationCity    *string
+	LocationRegion  *string
+	LocationCountry *string
+	ThumbStatus     ThumbStatus
+	ThumbError      *string
 }
 
 func (s *Store) UpsertMetadata(ctx context.Context, u MetadataUpdate) error {
@@ -410,25 +442,74 @@ func (s *Store) UpsertMetadata(ctx context.Context, u MetadataUpdate) error {
 	_, err := s.pool.Exec(ctx, fmt.Sprintf(`
 		INSERT INTO %s (
 			file_id, user_id, media_type, taken_at, width, height, duration_ms,
-			camera_make, camera_model, thumb_status, thumb_error, indexed_at, updated_at
+			camera_make, camera_model, latitude, longitude, location_city, location_region, location_country,
+			thumb_status, thumb_error, indexed_at, updated_at
 		)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, now(), now())
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, now(), now())
 		ON CONFLICT (file_id) DO UPDATE SET
-			taken_at = CASE WHEN $12 THEN EXCLUDED.taken_at ELSE %s.taken_at END,
+			taken_at = CASE WHEN $17 THEN EXCLUDED.taken_at ELSE %s.taken_at END,
 			width = COALESCE(EXCLUDED.width, %s.width),
 			height = COALESCE(EXCLUDED.height, %s.height),
 			duration_ms = COALESCE(EXCLUDED.duration_ms, %s.duration_ms),
 			camera_make = COALESCE(EXCLUDED.camera_make, %s.camera_make),
 			camera_model = COALESCE(EXCLUDED.camera_model, %s.camera_model),
+			latitude = COALESCE(EXCLUDED.latitude, %s.latitude),
+			longitude = COALESCE(EXCLUDED.longitude, %s.longitude),
+			location_city = COALESCE(EXCLUDED.location_city, %s.location_city),
+			location_region = COALESCE(EXCLUDED.location_region, %s.location_region),
+			location_country = COALESCE(EXCLUDED.location_country, %s.location_country),
 			thumb_status = EXCLUDED.thumb_status,
 			thumb_error = EXCLUDED.thumb_error,
 			indexed_at = now(),
 			updated_at = now()
-	`, metaTbl, metaTbl, metaTbl, metaTbl, metaTbl, metaTbl, metaTbl),
+	`, metaTbl, metaTbl, metaTbl, metaTbl, metaTbl, metaTbl, metaTbl, metaTbl, metaTbl, metaTbl, metaTbl, metaTbl),
 		u.FileID, u.UserID, string(u.MediaType), taken, u.Width, u.Height, u.DurationMs,
-		u.CameraMake, u.CameraModel, string(u.ThumbStatus), u.ThumbError, u.TakenAt != nil,
+		u.CameraMake, u.CameraModel, u.Latitude, u.Longitude, u.LocationCity, u.LocationRegion, u.LocationCountry,
+		string(u.ThumbStatus), u.ThumbError, u.TakenAt != nil,
 	)
 	return err
+}
+
+func (s *Store) RescanMetadata(ctx context.Context, userID int64) (int64, error) {
+	metaTbl := s.tbl("file_media_metadata")
+	tag, err := s.pool.Exec(ctx, fmt.Sprintf(`
+		UPDATE %s
+		SET thumb_status = 'pending', updated_at = now()
+		WHERE user_id = $1 AND latitude IS NULL
+	`, metaTbl), userID)
+	if err != nil {
+		return 0, err
+	}
+	return tag.RowsAffected(), nil
+}
+
+func (s *Store) SetArchived(ctx context.Context, userID int64, fileIDs []uuid.UUID, archived bool) (int64, error) {
+	if len(fileIDs) == 0 {
+		return 0, nil
+	}
+	filesTbl := s.tbl("files")
+	metaTbl := s.tbl("file_media_metadata")
+
+	// Ensure metadata rows exist for any selected files first.
+	_, err := s.pool.Exec(ctx, fmt.Sprintf(`
+		INSERT INTO %s (file_id, user_id, media_type, taken_at, thumb_status, archived)
+		SELECT
+			f.id,
+			f.user_id,
+			CASE WHEN %s THEN 'video' ELSE 'photo' END,
+			f.mod_time,
+			'pending',
+			$3
+		FROM %s f
+		WHERE f.user_id = $1 AND f.id = ANY($2) AND f.status = 'active' AND f.kind = 'file'
+		ON CONFLICT (file_id) DO UPDATE SET
+			archived = $3,
+			updated_at = now()
+	`, metaTbl, videoOnlyPredicate, filesTbl), userID, fileIDs, archived)
+	if err != nil {
+		return 0, err
+	}
+	return int64(len(fileIDs)), nil
 }
 
 func (s *Store) GetFileMetaForThumb(ctx context.Context, userID int64, fileID uuid.UUID) (name string, mimeType string, mediaType MediaType, generation int64, err error) {

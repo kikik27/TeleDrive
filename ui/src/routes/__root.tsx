@@ -39,6 +39,7 @@ import TasksIcon from "~icons/gravity-ui/list-ul";
 import SearchIcon from "~icons/gravity-ui/magnifier";
 import MoonIcon from "~icons/gravity-ui/moon";
 import PictureIcon from "~icons/gravity-ui/picture";
+import CompassIcon from "~icons/gravity-ui/compass";
 import CloudImportIcon from "~icons/gravity-ui/cloud-arrow-up-in";
 import GlobeIcon from "~icons/gravity-ui/globe";
 import SunIcon from "~icons/gravity-ui/sun";
@@ -53,6 +54,7 @@ import { getQueryClient } from "../lib/queryClient";
 const mainNav = [
   { key: "photos", icon: PictureIcon, path: "/photos" },
   { key: "albums", icon: FolderIcon, path: "/albums" },
+  { key: "explore", icon: CompassIcon, path: "/explore" },
   { key: "import", icon: CloudImportIcon, path: "/import" },
   { key: "tunnel", icon: GlobeIcon, path: "/tunnel" },
   { key: "files", icon: GridIcon, path: "/files" },

@@ -5,8 +5,12 @@ import { useState } from "react";
 import { toast } from "sonner";
 import { userMessage } from "@/api/errors";
 import {
+  acceptAlbumSuggestion,
+  type AlbumSuggestion,
   createAlbum,
   deleteAlbum,
+  dismissAlbumSuggestion,
+  fetchSuggestedAlbums,
   type GalleryAlbum,
   listAlbums,
   mediaThumbUrl,
@@ -14,6 +18,7 @@ import {
 import FolderIcon from "~icons/gravity-ui/folder";
 import PlusIcon from "~icons/gravity-ui/plus";
 import TrashIcon from "~icons/gravity-ui/trash-bin";
+import CloseIcon from "~icons/gravity-ui/xmark";
 
 export const Route = createFileRoute("/albums")({
   component: AlbumsPage,
@@ -26,6 +31,93 @@ function formatDateRange(earliest?: string, latest?: string): string {
   const b = latest ? fmt.format(new Date(latest)) : "";
   if (a && b && a !== b) return `${a} – ${b}`;
   return b || a;
+}
+
+function SuggestionCard({
+  suggestion,
+  onAccept,
+  onDismiss,
+}: {
+  suggestion: AlbumSuggestion;
+  onAccept: (title: string) => Promise<void>;
+  onDismiss: () => Promise<void>;
+}) {
+  const [title, setTitle] = useState(suggestion.suggestedTitle);
+  const [busy, setBusy] = useState(false);
+
+  const handleAccept = async () => {
+    if (!title.trim()) return;
+    setBusy(true);
+    try {
+      await onAccept(title.trim());
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="flex flex-col overflow-hidden rounded-2xl border border-accent/25 bg-surface shadow-sm">
+      {/* 2x2 Collage Preview */}
+      <div className="grid aspect-[16/9] grid-cols-2 grid-rows-2 gap-0.5 bg-default/30">
+        {Array.from({ length: 4 }).map((_, idx) => {
+          const item = suggestion.previewItems[idx];
+          if (!item) {
+            return <div key={idx} className="bg-default/20" />;
+          }
+          return (
+            <img
+              key={item.fileId}
+              src={mediaThumbUrl(item, 320)}
+              alt={item.name}
+              loading="lazy"
+              className="size-full object-cover"
+            />
+          );
+        })}
+      </div>
+
+      <div className="flex flex-1 flex-col gap-2.5 p-3.5">
+        <div className="flex items-start justify-between gap-2">
+          <input
+            type="text"
+            value={title}
+            onChange={(e) => setTitle(e.target.value)}
+            aria-label="Suggested album title"
+            className="min-w-0 flex-1 rounded-lg border border-transparent bg-transparent px-1.5 py-0.5 text-sm font-semibold text-foreground outline-none hover:border-border focus:border-accent focus:bg-background"
+          />
+          <Button
+            isIconOnly
+            size="sm"
+            variant="ghost"
+            aria-label="Dismiss suggestion"
+            className="text-muted hover:text-foreground"
+            onPress={() => void onDismiss()}
+          >
+            <CloseIcon className="size-3.5" />
+          </Button>
+        </div>
+
+        <p className="px-1.5 text-xs text-muted">
+          {suggestion.totalCount} items ({suggestion.photoCount} photos
+          {suggestion.videoCount > 0 ? `, ${suggestion.videoCount} videos` : ""})
+          {suggestion.locationLabel ? ` · ${suggestion.locationLabel}` : ""}
+        </p>
+
+        <div className="mt-auto pt-1">
+          <Button
+            size="sm"
+            variant="primary"
+            className="w-full rounded-full"
+            isDisabled={busy || !title.trim()}
+            onPress={() => void handleAccept()}
+          >
+            <PlusIcon className="size-3.5" />
+            {busy ? "Creating…" : "Create Album"}
+          </Button>
+        </div>
+      </div>
+    </div>
+  );
 }
 
 function AlbumCard({
@@ -104,6 +196,11 @@ function AlbumsPage() {
     queryFn: listAlbums,
   });
 
+  const suggestionsQuery = useQuery({
+    queryKey: ["gallery", "suggestions"],
+    queryFn: fetchSuggestedAlbums,
+  });
+
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!title.trim()) return;
@@ -113,7 +210,7 @@ function AlbumsPage() {
       setDescription("");
       setCreating(false);
       toast.success("Album created");
-      await queryClient.invalidateQueries({ queryKey: ["gallery", "albums"] });
+      await queryClient.invalidateQueries({ queryKey: ["gallery"] });
     } catch (err) {
       toast.error("Could not create album", { description: userMessage(err) });
     }
@@ -126,16 +223,40 @@ function AlbumsPage() {
     try {
       await deleteAlbum(album.id);
       toast.success(`Deleted album "${album.title}"`);
-      await queryClient.invalidateQueries({ queryKey: ["gallery", "albums"] });
+      await queryClient.invalidateQueries({ queryKey: ["gallery"] });
     } catch (err) {
       toast.error("Could not delete album", { description: userMessage(err) });
     }
   };
 
+  const handleAcceptSuggestion = async (suggestion: AlbumSuggestion, customTitle: string) => {
+    try {
+      await acceptAlbumSuggestion({
+        title: customTitle,
+        description: suggestion.locationLabel ? `Auto-grouped trip in ${suggestion.locationLabel}` : "",
+        fileIds: suggestion.fileIds,
+      });
+      toast.success(`Created album "${customTitle}" with ${suggestion.totalCount} items!`);
+      await queryClient.invalidateQueries({ queryKey: ["gallery"] });
+    } catch (err) {
+      toast.error("Could not create suggested album", { description: userMessage(err) });
+    }
+  };
+
+  const handleDismissSuggestion = async (clusterKey: string) => {
+    try {
+      await dismissAlbumSuggestion(clusterKey);
+      await queryClient.invalidateQueries({ queryKey: ["gallery", "suggestions"] });
+    } catch (err) {
+      toast.error("Could not dismiss suggestion", { description: userMessage(err) });
+    }
+  };
+
   const albums = albumsQuery.data ?? [];
+  const suggestions = suggestionsQuery.data ?? [];
 
   return (
-    <div className="space-y-6 pb-10">
+    <div className="space-y-8 pb-10">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-xl font-semibold tracking-tight">Albums</h1>
@@ -191,27 +312,58 @@ function AlbumsPage() {
         </form>
       )}
 
-      {albumsQuery.isLoading ? (
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4">
-          {Array.from({ length: 8 }).map((_, i) => (
-            <div key={i} className="aspect-[4/3] animate-pulse rounded-2xl bg-default/30" />
-          ))}
-        </div>
-      ) : albums.length === 0 ? (
-        <div className="rounded-2xl border border-dashed border-border py-16 text-center">
-          <FolderIcon className="mx-auto mb-2 size-10 text-muted opacity-60" />
-          <p className="text-base font-semibold">No albums yet</p>
-          <p className="mt-1 text-sm text-muted">
-            Create an album above or import a Telegram group to auto-create one.
-          </p>
-        </div>
-      ) : (
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4">
-          {albums.map((album) => (
-            <AlbumCard key={album.id} album={album} onDelete={(a) => void handleDelete(a)} />
-          ))}
-        </div>
+      {/* Smart Suggested Albums (Auto-Clustered Trips & Moments) */}
+      {suggestions.length > 0 && (
+        <section className="space-y-3">
+          <div>
+            <h2 className="text-sm font-semibold tracking-tight">
+              Suggested Trips &amp; Moments ({suggestions.length})
+            </h2>
+            <p className="text-xs text-muted">
+              Automatically grouped by date &amp; GPS location from media not yet in any album. Edit
+              the title or click Create Album!
+            </p>
+          </div>
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+            {suggestions.map((s) => (
+              <SuggestionCard
+                key={s.clusterKey}
+                suggestion={s}
+                onAccept={(t) => handleAcceptSuggestion(s, t)}
+                onDismiss={() => handleDismissSuggestion(s.clusterKey)}
+              />
+            ))}
+          </div>
+        </section>
       )}
+
+      {/* Existing Albums */}
+      <section className="space-y-3">
+        {suggestions.length > 0 && (
+          <h2 className="text-sm font-semibold tracking-tight">Your Albums ({albums.length})</h2>
+        )}
+        {albumsQuery.isLoading ? (
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4">
+            {Array.from({ length: 8 }).map((_, i) => (
+              <div key={i} className="aspect-[4/3] animate-pulse rounded-2xl bg-default/30" />
+            ))}
+          </div>
+        ) : albums.length === 0 ? (
+          <div className="rounded-2xl border border-dashed border-border py-16 text-center">
+            <FolderIcon className="mx-auto mb-2 size-10 text-muted opacity-60" />
+            <p className="text-base font-semibold">No albums yet</p>
+            <p className="mt-1 text-sm text-muted">
+              Accept a suggested album above, create one manually, or import a Telegram group.
+            </p>
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4">
+            {albums.map((album) => (
+              <AlbumCard key={album.id} album={album} onDelete={(a) => void handleDelete(a)} />
+            ))}
+          </div>
+        )}
+      </section>
     </div>
   );
 }

@@ -304,6 +304,27 @@ export function MediaLightbox({
                   </dd>
                 </div>
               )}
+              {(item.locationCity || (item.latitude !== undefined && item.longitude !== undefined)) && (
+                <div>
+                  <dt className="text-xs text-white/50">Location</dt>
+                  <dd className="text-white/90">
+                    {[item.locationCity, item.locationRegion, item.locationCountry]
+                      .filter(Boolean)
+                      .join(", ") ||
+                      `${item.latitude?.toFixed(4)}, ${item.longitude?.toFixed(4)}`}
+                    {item.latitude !== undefined && item.longitude !== undefined && (
+                      <a
+                        href={`https://www.openstreetmap.org/?mlat=${item.latitude}&mlon=${item.longitude}#map=13/${item.latitude}/${item.longitude}`}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="mt-0.5 block text-xs text-sky-400 hover:underline"
+                      >
+                        Open on Map ↗
+                      </a>
+                    )}
+                  </dd>
+                </div>
+              )}
             </dl>
 
             {albums.length > 0 && (

@@ -25,21 +25,27 @@ const (
 )
 
 type MediaItem struct {
-	FileID      uuid.UUID   `json:"fileId"`
-	Name        string      `json:"name"`
-	MIMEType    string      `json:"mimeType"`
-	Size        int64       `json:"size"`
-	MediaType   MediaType   `json:"mediaType"`
-	TakenAt     time.Time   `json:"takenAt"`
-	ModTime     time.Time   `json:"modTime"`
-	Width       *int        `json:"width,omitempty"`
-	Height      *int        `json:"height,omitempty"`
-	DurationMs  *int        `json:"durationMs,omitempty"`
-	CameraMake  *string     `json:"cameraMake,omitempty"`
-	CameraModel *string     `json:"cameraModel,omitempty"`
-	Bookmarked  bool        `json:"bookmarked"`
-	ThumbStatus ThumbStatus `json:"thumbStatus"`
-	Generation  int64       `json:"generation"`
+	FileID          uuid.UUID   `json:"fileId"`
+	Name            string      `json:"name"`
+	MIMEType        string      `json:"mimeType"`
+	Size            int64       `json:"size"`
+	MediaType       MediaType   `json:"mediaType"`
+	TakenAt         time.Time   `json:"takenAt"`
+	ModTime         time.Time   `json:"modTime"`
+	Width           *int        `json:"width,omitempty"`
+	Height          *int        `json:"height,omitempty"`
+	DurationMs      *int        `json:"durationMs,omitempty"`
+	CameraMake      *string     `json:"cameraMake,omitempty"`
+	CameraModel     *string     `json:"cameraModel,omitempty"`
+	Latitude        *float64    `json:"latitude,omitempty"`
+	Longitude       *float64    `json:"longitude,omitempty"`
+	LocationCity    *string     `json:"locationCity,omitempty"`
+	LocationRegion  *string     `json:"locationRegion,omitempty"`
+	LocationCountry *string     `json:"locationCountry,omitempty"`
+	Archived        bool        `json:"archived"`
+	Bookmarked      bool        `json:"bookmarked"`
+	ThumbStatus     ThumbStatus `json:"thumbStatus"`
+	Generation      int64       `json:"generation"`
 }
 
 type TimelineQuery struct {
@@ -47,7 +53,10 @@ type TimelineQuery struct {
 	Limit      int
 	MediaType  string // "", "all", "photo", "video"
 	Bookmarked bool
+	Archived   bool
 	Bucket     string // optional "YYYY-MM"
+	Place      string // optional location_city filter
+	Camera     string // optional camera_model filter
 	AlbumID    *uuid.UUID
 	Search     string
 }

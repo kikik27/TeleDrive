@@ -90,6 +90,16 @@ func NewHTTPHandler(
 		pr.Post("/v1/gallery/tunnel/start", h.handleTunnelStart)
 		pr.Post("/v1/gallery/tunnel/stop", h.handleTunnelStop)
 		pr.Post("/v1/gallery/tunnel/public-url", h.handleTunnelPublicURL)
+
+		pr.Get("/v1/gallery/suggestions", h.handleSuggestedAlbums)
+		pr.Post("/v1/gallery/suggestions/accept", h.handleAcceptSuggestion)
+		pr.Post("/v1/gallery/suggestions/dismiss", h.handleDismissSuggestion)
+		pr.Get("/v1/gallery/places", h.handleListPlaces)
+		pr.Get("/v1/gallery/map", h.handleListMapPins)
+		pr.Get("/v1/gallery/cameras", h.handleListCameras)
+		pr.Get("/v1/gallery/memories", h.handleListMemories)
+		pr.Get("/v1/gallery/duplicates", h.handleListDuplicates)
+		pr.Post("/v1/gallery/archive", h.handleSetArchive)
 	})
 
 	h.router = r
@@ -155,7 +165,10 @@ func (h *HTTPHandler) handleTimeline(w http.ResponseWriter, r *http.Request) {
 		Limit:      limit,
 		MediaType:  q.Get("mediaType"),
 		Bookmarked: strings.EqualFold(q.Get("bookmarked"), "true"),
+		Archived:   strings.EqualFold(q.Get("archived"), "true"),
 		Bucket:     q.Get("bucket"),
+		Place:      q.Get("place"),
+		Camera:     q.Get("camera"),
 		AlbumID:    albumID,
 		Search:     q.Get("q"),
 	})
@@ -207,12 +220,17 @@ func (h *HTTPHandler) handleTriggerIndex(w http.ResponseWriter, r *http.Request)
 		writeJSONError(w, http.StatusInternalServerError, "index_error", err.Error())
 		return
 	}
+	var rescanned int64
+	if strings.EqualFold(r.URL.Query().Get("rescan"), "true") {
+		rescanned, _ = h.store.RescanMetadata(r.Context(), userID)
+	}
 	if h.indexer != nil {
 		h.indexer.Trigger()
 	}
 	writeJSON(w, http.StatusAccepted, map[string]any{
-		"seeded": seeded,
-		"queued": true,
+		"seeded":    seeded,
+		"rescanned": rescanned,
+		"queued":    true,
 	})
 }
 

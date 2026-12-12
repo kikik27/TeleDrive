@@ -160,7 +160,12 @@ function TelegramImportPage() {
                   )}
                   <Link
                     to="/photos"
-                    search={{ bookmarked: undefined }}
+                    search={{
+                      bookmarked: undefined,
+                      archived: undefined,
+                      place: undefined,
+                      camera: undefined,
+                    }}
                     className="rounded-full border border-border px-3.5 py-1.5 text-xs font-medium hover:bg-default/30"
                   >
                     View Photos

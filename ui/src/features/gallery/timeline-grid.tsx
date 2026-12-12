@@ -18,6 +18,7 @@ import {
   createAlbum,
   fetchBuckets,
   fetchGalleryStats,
+  fetchMemories,
   fetchTimeline,
   formatBucketLabel,
   formatDayHeading,
@@ -25,7 +26,9 @@ import {
   type GalleryMediaItem,
   listAlbums,
   mediaThumbUrl,
+  type MemoryGroup,
   removeAlbumItems,
+  setArchivedFiles,
   triggerGalleryIndex,
 } from "./api";
 import { MediaLightbox } from "./media-lightbox";
@@ -148,10 +151,16 @@ function MediaTile({
 export function TimelineGrid({
   albumId,
   initialBookmarked = false,
+  initialArchived = false,
+  initialPlace,
+  initialCamera,
   headerSlot,
 }: {
   albumId?: string;
   initialBookmarked?: boolean;
+  initialArchived?: boolean;
+  initialPlace?: string;
+  initialCamera?: string;
   headerSlot?: React.ReactNode;
 }) {
   const queryClient = useQueryClient();
@@ -165,12 +174,16 @@ export function TimelineGrid({
 
   const [mediaType, setMediaType] = useState<MediaFilter>("all");
   const [bookmarkedOnly, setBookmarkedOnly] = useState(initialBookmarked);
+  const [archivedOnly, setArchivedOnly] = useState(initialArchived);
+  const [activePlace, setActivePlace] = useState(initialPlace ?? "");
+  const [activeCamera, setActiveCamera] = useState(initialCamera ?? "");
   const [activeBucket, setActiveBucket] = useState<string>("");
   const [search, setSearch] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
   const [marquee, setMarquee] = useState<MarqueeRect | null>(null);
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
+  const [activeMemory, setActiveMemory] = useState<{ items: GalleryMediaItem[]; index: number } | null>(null);
   const [albumPickerOpen, setAlbumPickerOpen] = useState(false);
   const [newAlbumName, setNewAlbumName] = useState("");
   const [isDragging, setIsDragging] = useState(false);
@@ -181,24 +194,49 @@ export function TimelineGrid({
   }, [initialBookmarked]);
 
   useEffect(() => {
+    setArchivedOnly(initialArchived);
+  }, [initialArchived]);
+
+  useEffect(() => {
+    setActivePlace(initialPlace ?? "");
+  }, [initialPlace]);
+
+  useEffect(() => {
+    setActiveCamera(initialCamera ?? "");
+  }, [initialCamera]);
+
+  useEffect(() => {
     const t = window.setTimeout(() => setDebouncedSearch(search.trim()), 250);
     return () => window.clearTimeout(t);
   }, [search]);
 
   const timelineQuery = useInfiniteQuery({
-    queryKey: ["gallery", "timeline", { albumId, mediaType, bookmarkedOnly, activeBucket, debouncedSearch }],
+    queryKey: [
+      "gallery",
+      "timeline",
+      { albumId, mediaType, bookmarkedOnly, archivedOnly, activePlace, activeCamera, activeBucket, debouncedSearch },
+    ],
     queryFn: ({ pageParam }) =>
       fetchTimeline({
         cursor: pageParam || undefined,
         limit: 60,
         mediaType,
         bookmarked: bookmarkedOnly,
+        archived: archivedOnly,
+        place: activePlace || undefined,
+        camera: activeCamera || undefined,
         bucket: activeBucket || undefined,
         albumId,
         q: debouncedSearch || undefined,
       }),
     initialPageParam: "",
     getNextPageParam: (lastPage) => lastPage.nextCursor || undefined,
+  });
+
+  const memoriesQuery = useQuery({
+    queryKey: ["gallery", "memories"],
+    queryFn: fetchMemories,
+    enabled: !albumId && !archivedOnly && !activePlace && !activeCamera && !debouncedSearch,
   });
 
   const bucketsQuery = useQuery({
@@ -476,6 +514,23 @@ export function TimelineGrid({
     }
   };
 
+  const handleBulkArchive = async (archive: boolean) => {
+    const ids = Array.from(selectedIds);
+    if (ids.length === 0) return;
+    try {
+      await setArchivedFiles(ids, archive);
+      toast.success(
+        archive
+          ? `Archived ${ids.length} item${ids.length === 1 ? "" : "s"} (hidden from main timeline)`
+          : `Unarchived ${ids.length} item${ids.length === 1 ? "" : "s"}`,
+      );
+      setSelectedIds(new Set());
+      await invalidateGallery();
+    } catch (err) {
+      toast.error("Failed to update archive", { description: userMessage(err) });
+    }
+  };
+
   const handleBulkFavorite = async () => {
     const ids = Array.from(selectedIds);
     if (ids.length === 0) return;
@@ -580,11 +635,47 @@ export function TimelineGrid({
             size="sm"
             variant={bookmarkedOnly ? "primary" : "ghost"}
             className="rounded-full px-3.5"
-            onPress={() => setBookmarkedOnly((v) => !v)}
+            onPress={() => {
+              setBookmarkedOnly((v) => !v);
+              setArchivedOnly(false);
+            }}
           >
             <BookmarkIcon className="size-3.5" />
             Favorites
           </Button>
+          {!albumId && (
+            <Button
+              size="sm"
+              variant={archivedOnly ? "primary" : "ghost"}
+              className="rounded-full px-3.5"
+              onPress={() => {
+                setArchivedOnly((v) => !v);
+                setBookmarkedOnly(false);
+              }}
+            >
+              Archive
+            </Button>
+          )}
+          {activePlace && (
+            <Button
+              size="sm"
+              variant="secondary"
+              className="rounded-full px-3"
+              onPress={() => setActivePlace("")}
+            >
+              Place: {activePlace} ✕
+            </Button>
+          )}
+          {activeCamera && (
+            <Button
+              size="sm"
+              variant="secondary"
+              className="rounded-full px-3"
+              onPress={() => setActiveCamera("")}
+            >
+              Camera: {activeCamera} ✕
+            </Button>
+          )}
           {activeBucket && (
             <Button
               size="sm"
@@ -664,6 +755,45 @@ export function TimelineGrid({
         </div>
       )}
 
+      {/* Immich-style Memories Strip ("On This Day" / Past Years) */}
+      {!albumId &&
+        !archivedOnly &&
+        !bookmarkedOnly &&
+        !activePlace &&
+        !activeCamera &&
+        !debouncedSearch &&
+        (memoriesQuery.data?.length ?? 0) > 0 && (
+          <section data-no-marquee className="space-y-2">
+            <h2 className="text-xs font-semibold uppercase tracking-wider text-muted">Memories</h2>
+            <div className="flex gap-3 overflow-x-auto pb-1">
+              {(memoriesQuery.data ?? []).map((mem: MemoryGroup) => {
+                const cover = mem.items[0];
+                if (!cover) return null;
+                return (
+                  <button
+                    key={mem.key}
+                    type="button"
+                    onClick={() => setActiveMemory({ items: mem.items, index: 0 })}
+                    className="group relative h-32 w-52 shrink-0 overflow-hidden rounded-2xl border border-border bg-default/30 text-left shadow-sm transition hover:border-accent/50"
+                  >
+                    <img
+                      src={mediaThumbUrl(cover, 400)}
+                      alt={mem.title}
+                      className="size-full object-cover transition duration-300 group-hover:scale-105"
+                    />
+                    <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/85 via-black/25 to-transparent p-3 flex flex-col justify-end text-white">
+                      <p className="text-sm font-semibold leading-tight">{mem.title}</p>
+                      <p className="text-[11px] text-white/75">
+                        {mem.subtitle} · {mem.itemCount} items
+                      </p>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+        )}
+
       {/* Multi-select Sticky Action Bar */}
       {selectionCount > 0 && (
         <div
@@ -685,6 +815,11 @@ export function TimelineGrid({
               <BookmarkIcon className="size-4" />
               Favorite
             </Button>
+            {!albumId && (
+              <Button size="sm" variant="ghost" onPress={() => void handleBulkArchive(!archivedOnly)}>
+                {archivedOnly ? "Unarchive" : "Archive"}
+              </Button>
+            )}
             {albumId && (
               <Button size="sm" variant="ghost" onPress={() => void handleRemoveFromCurrentAlbum()}>
                 Remove from Album
@@ -905,7 +1040,19 @@ export function TimelineGrid({
         </div>
       )}
 
-      {/* Fullscreen Immich Lightbox */}
+      {/* Fullscreen Immich Lightbox (Timeline or Memory) */}
+      {activeMemory !== null && (
+        <MediaLightbox
+          items={activeMemory.items}
+          index={activeMemory.index}
+          albums={albums}
+          onClose={() => setActiveMemory(null)}
+          onIndexChange={(idx) => setActiveMemory((prev) => (prev ? { ...prev, index: idx } : null))}
+          onToggleBookmark={handleToggleBookmark}
+          onAddToAlbum={handleAddToAlbum}
+          onTrash={handleTrashOne}
+        />
+      )}
       {lightboxIndex !== null && (
         <MediaLightbox
           items={allItems}
