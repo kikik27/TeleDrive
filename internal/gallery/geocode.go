@@ -116,8 +116,8 @@ func (g *ReverseGeocoder) Lookup(ctx context.Context, lat, lon float64) (PlaceIn
 	country := strings.TrimSpace(payload.Address.Country)
 
 	info := PlaceInfo{
-		City:    strings.TrimSpace(city),
-		Region:  strings.TrimSpace(region),
+		City:    cleanPlaceName(city),
+		Region:  cleanPlaceName(region),
 		Country: country,
 	}
 
@@ -130,6 +130,25 @@ func (g *ReverseGeocoder) Lookup(ctx context.Context, lat, lon float64) (PlaceIn
 	g.mu.Unlock()
 
 	return info, info.City != "" || info.Country != ""
+}
+
+func cleanPlaceName(name string) string {
+	s := strings.TrimSpace(name)
+	for _, prefix := range []string{
+		"Special Capital Region of ",
+		"Special Region of ",
+		"Daerah Khusus Ibukota ",
+		"Daerah Istimewa ",
+		"City of ",
+		"Kabupaten ",
+		"Kota ",
+		"Province of ",
+	} {
+		if strings.HasPrefix(strings.ToLower(s), strings.ToLower(prefix)) {
+			s = strings.TrimSpace(s[len(prefix):])
+		}
+	}
+	return s
 }
 
 func firstNonEmpty(values ...string) string {

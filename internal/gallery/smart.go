@@ -232,9 +232,15 @@ func clusterSuggestedAlbums(items []MediaItem, dismissed map[string]struct{}) []
 			}
 		}
 
+		if topCity != "" {
+			topCity = cleanPlaceName(topCity)
+		}
 		locLabel := topCity
-		if topCity != "" && regionByCity[topCity] != "" && !strings.EqualFold(topCity, regionByCity[topCity]) {
-			locLabel = topCity + ", " + regionByCity[topCity]
+		if topCity != "" && regionByCity[topCity] != "" {
+			cleanReg := cleanPlaceName(regionByCity[topCity])
+			if cleanReg != "" && !strings.EqualFold(topCity, cleanReg) {
+				locLabel = topCity + ", " + cleanReg
+			}
 		}
 
 		dateLabel := formatSuggestionDateRange(start, end)
@@ -361,6 +367,8 @@ func (s *Store) ListPlaces(ctx context.Context, userID int64) ([]PlaceSummary, e
 		if err := rows.Scan(&p.City, &p.Region, &p.Country, &p.ItemCount, &p.CoverFileID, &p.CoverName, &mt, &p.Latitude, &p.Longitude, &p.LatestAt); err != nil {
 			return nil, err
 		}
+		p.City = cleanPlaceName(p.City)
+		p.Region = cleanPlaceName(p.Region)
 		p.CoverType = MediaType(mt)
 		places = append(places, p)
 	}
@@ -750,4 +758,117 @@ func (h *HTTPHandler) handleSetArchive(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"updated": updated})
+}
+
+// --- Pre-Upload Anti-Duplicate Check ---
+
+type UploadCheckCandidate struct {
+	ClientIndex int    `json:"index"`
+	Name        string `json:"name"`
+	Size        int64  `json:"size"`
+}
+
+type UploadDuplicateMatch struct {
+	ClientIndex    int       `json:"index"`
+	Name           string    `json:"name"`
+	Size           int64     `json:"size"`
+	ExistingFileID uuid.UUID `json:"existingFileId"`
+	ExistingName   string    `json:"existingName"`
+	ExistingDate   time.Time `json:"existingDate"`
+}
+
+func (s *Store) CheckUploadDuplicates(ctx context.Context, userID int64, candidates []UploadCheckCandidate) ([]UploadDuplicateMatch, error) {
+	if len(candidates) == 0 {
+		return []UploadDuplicateMatch{}, nil
+	}
+	filesTbl := s.tbl("files")
+
+	// Collect distinct positive sizes to narrow DB query with index/fast scan.
+	sizeSet := make(map[int64]struct{}, len(candidates))
+	sizes := make([]int64, 0, len(candidates))
+	for _, c := range candidates {
+		if c.Size > 0 {
+			if _, ok := sizeSet[c.Size]; !ok {
+				sizeSet[c.Size] = struct{}{}
+				sizes = append(sizes, c.Size)
+			}
+		}
+	}
+	if len(sizes) == 0 {
+		return []UploadDuplicateMatch{}, nil
+	}
+
+	rows, err := s.pool.Query(ctx, fmt.Sprintf(`
+		SELECT id, name, COALESCE(size, 0), mod_time
+		FROM %s
+		WHERE user_id = $1
+			AND status = 'active'
+			AND kind = 'file'
+			AND size = ANY($2)
+	`, filesTbl), userID, sizes)
+	if err != nil {
+		return nil, fmt.Errorf("check upload duplicates: %w", err)
+	}
+	defer rows.Close()
+
+	type existingInfo struct {
+		id      uuid.UUID
+		name    string
+		modTime time.Time
+	}
+	// Map by "lower(name)|size" AND by "normalizedBaseName|size" (catches "IMG_01 (1).JPG" vs "IMG_01.JPG")
+	byNameSize := make(map[string]existingInfo)
+	for rows.Next() {
+		var id uuid.UUID
+		var name string
+		var sz int64
+		var mod time.Time
+		if err := rows.Scan(&id, &name, &sz, &mod); err != nil {
+			return nil, err
+		}
+		key := fmt.Sprintf("%s|%d", strings.ToLower(strings.TrimSpace(name)), sz)
+		if _, exists := byNameSize[key]; !exists {
+			byNameSize[key] = existingInfo{id: id, name: name, modTime: mod}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	matches := make([]UploadDuplicateMatch, 0)
+	for _, c := range candidates {
+		key := fmt.Sprintf("%s|%d", strings.ToLower(strings.TrimSpace(c.Name)), c.Size)
+		if existing, ok := byNameSize[key]; ok {
+			matches = append(matches, UploadDuplicateMatch{
+				ClientIndex:    c.ClientIndex,
+				Name:           c.Name,
+				Size:           c.Size,
+				ExistingFileID: existing.id,
+				ExistingName:   existing.name,
+				ExistingDate:   existing.modTime,
+			})
+		}
+	}
+	return matches, nil
+}
+
+func (h *HTTPHandler) handleCheckUploadDuplicates(w http.ResponseWriter, r *http.Request) {
+	userID := userIDFromRequest(r)
+	var body struct {
+		Files []UploadCheckCandidate `json:"files"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid_json", "Invalid request body.")
+		return
+	}
+	if len(body.Files) > 10000 {
+		writeJSONError(w, http.StatusBadRequest, "too_many_files", "Too many files in one check (max 10,000).")
+		return
+	}
+	matches, err := h.store.CheckUploadDuplicates(r.Context(), userID, body.Files)
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "duplicate_check_error", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"duplicates": matches})
 }

@@ -100,6 +100,7 @@ func NewHTTPHandler(
 		pr.Get("/v1/gallery/memories", h.handleListMemories)
 		pr.Get("/v1/gallery/duplicates", h.handleListDuplicates)
 		pr.Post("/v1/gallery/archive", h.handleSetArchive)
+		pr.Post("/v1/gallery/uploads/check-duplicates", h.handleCheckUploadDuplicates)
 	})
 
 	h.router = r

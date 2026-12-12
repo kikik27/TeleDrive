@@ -56,27 +56,30 @@ function SuggestionCard({
   };
 
   return (
-    <div className="flex flex-col overflow-hidden rounded-2xl border border-accent/25 bg-surface shadow-sm">
-      {/* 2x2 Collage Preview */}
-      <div className="grid aspect-[16/9] grid-cols-2 grid-rows-2 gap-0.5 bg-default/30">
-        {Array.from({ length: 4 }).map((_, idx) => {
-          const item = suggestion.previewItems[idx];
-          if (!item) {
-            return <div key={idx} className="bg-default/20" />;
-          }
-          return (
-            <img
-              key={item.fileId}
-              src={mediaThumbUrl(item, 320)}
-              alt={item.name}
-              loading="lazy"
-              className="size-full object-cover"
-            />
-          );
-        })}
+    <div className="flex flex-col overflow-hidden rounded-2xl border border-accent/25 bg-surface shadow-sm transition hover:border-accent/50">
+      {/* Fixed-height 2x2 Collage Preview (prevents portrait photos from stretching card height) */}
+      <div className="relative h-44 w-full shrink-0 overflow-hidden bg-default/30">
+        <div className="grid size-full grid-cols-2 grid-rows-2 gap-0.5">
+          {Array.from({ length: 4 }).map((_, idx) => {
+            const item = suggestion.previewItems[idx];
+            if (!item) {
+              return <div key={idx} className="min-h-0 min-w-0 bg-default/25" />;
+            }
+            return (
+              <div key={item.fileId} className="min-h-0 min-w-0 overflow-hidden bg-default/30">
+                <img
+                  src={mediaThumbUrl(item, 320)}
+                  alt={item.name}
+                  loading="lazy"
+                  className="size-full object-cover"
+                />
+              </div>
+            );
+          })}
+        </div>
       </div>
 
-      <div className="flex flex-1 flex-col gap-2.5 p-3.5">
+      <div className="flex flex-1 flex-col gap-2 p-3.5">
         <div className="flex items-start justify-between gap-2">
           <input
             type="text"
@@ -90,20 +93,20 @@ function SuggestionCard({
             size="sm"
             variant="ghost"
             aria-label="Dismiss suggestion"
-            className="text-muted hover:text-foreground"
+            className="shrink-0 text-muted hover:text-foreground"
             onPress={() => void onDismiss()}
           >
             <CloseIcon className="size-3.5" />
           </Button>
         </div>
 
-        <p className="px-1.5 text-xs text-muted">
+        <p className="line-clamp-2 px-1.5 text-xs text-muted">
           {suggestion.totalCount} items ({suggestion.photoCount} photos
           {suggestion.videoCount > 0 ? `, ${suggestion.videoCount} videos` : ""})
           {suggestion.locationLabel ? ` · ${suggestion.locationLabel}` : ""}
         </p>
 
-        <div className="mt-auto pt-1">
+        <div className="mt-auto pt-2">
           <Button
             size="sm"
             variant="primary"

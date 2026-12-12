@@ -453,6 +453,33 @@ export function setArchivedFiles(fileIds: string[], archived: boolean): Promise<
   });
 }
 
+export type UploadDuplicateMatch = {
+  index: number;
+  name: string;
+  size: number;
+  existingFileId: string;
+  existingName: string;
+  existingDate: string;
+};
+
+export async function checkUploadDuplicates(files: File[]): Promise<UploadDuplicateMatch[]> {
+  if (files.length === 0) return [];
+  const data = await jsonRequest<{ duplicates: UploadDuplicateMatch[] }>(
+    "/v1/gallery/uploads/check-duplicates",
+    {
+      method: "POST",
+      body: JSON.stringify({
+        files: files.map((file, index) => ({
+          index,
+          name: file.name,
+          size: file.size,
+        })),
+      }),
+    },
+  );
+  return data.duplicates ?? [];
+}
+
 export function mediaOriginalUrl(
   item: Pick<GalleryMediaItem, "fileId" | "name">,
   download = false,

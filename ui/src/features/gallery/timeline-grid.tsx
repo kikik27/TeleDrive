@@ -15,12 +15,14 @@ import TrashIcon from "~icons/gravity-ui/trash-bin";
 import VideoIcon from "~icons/gravity-ui/video";
 import {
   addAlbumItems,
+  checkUploadDuplicates,
   createAlbum,
   fetchBuckets,
   fetchGalleryStats,
   fetchMemories,
   fetchTimeline,
   formatBucketLabel,
+  formatBytes,
   formatDayHeading,
   formatDuration,
   type GalleryMediaItem,
@@ -30,6 +32,7 @@ import {
   removeAlbumItems,
   setArchivedFiles,
   triggerGalleryIndex,
+  type UploadDuplicateMatch,
 } from "./api";
 import { MediaLightbox } from "./media-lightbox";
 
@@ -167,6 +170,7 @@ export function TimelineGrid({
   const fileActions = useFileActions();
   const enqueueUploads = useUploadStore((s) => s.enqueue);
   const uploadInputRef = useRef<HTMLInputElement>(null);
+  const folderUploadInputRef = useRef<HTMLInputElement>(null);
   const loadMoreRef = useRef<HTMLDivElement>(null);
   const gridAreaRef = useRef<HTMLDivElement>(null);
   const anchorIndexRef = useRef<number | null>(null);
@@ -188,6 +192,11 @@ export function TimelineGrid({
   const [newAlbumName, setNewAlbumName] = useState("");
   const [isDragging, setIsDragging] = useState(false);
   const [indexing, setIndexing] = useState(false);
+  const [checkingDuplicates, setCheckingDuplicates] = useState(false);
+  const [pendingUploadCheck, setPendingUploadCheck] = useState<{
+    allFiles: File[];
+    duplicates: UploadDuplicateMatch[];
+  } | null>(null);
 
   useEffect(() => {
     setBookmarkedOnly(initialBookmarked);
@@ -446,16 +455,53 @@ export function TimelineGrid({
     window.addEventListener("pointerup", onPointerUp);
   };
 
-  const handleUploadFiles = (fileList: FileList | File[]) => {
+  const handleUploadFiles = async (fileList: FileList | File[]) => {
     const files = Array.from(fileList).filter(
-      (f) => f.type.startsWith("image/") || f.type.startsWith("video/") || /\.(jpe?g|png|webp|heic|heif|mp4|mov|mkv|webm)$/i.test(f.name),
+      (f) =>
+        f.type.startsWith("image/") ||
+        f.type.startsWith("video/") ||
+        /\.(jpe?g|png|webp|gif|heic|heif|avif|mp4|m4v|mov|mkv|webm|avi|3gp|mts)$/i.test(f.name),
     );
     if (files.length === 0) {
       toast.error("Please select photos or videos to upload.");
       return;
     }
+
+    setCheckingDuplicates(true);
+    try {
+      const duplicates = await checkUploadDuplicates(files);
+      if (duplicates.length > 0) {
+        setPendingUploadCheck({ allFiles: files, duplicates });
+        return;
+      }
+    } catch {
+      // If duplicate check fails transiently, don't block the user's upload.
+    } finally {
+      setCheckingDuplicates(false);
+    }
+
     enqueueUploads(files, undefined, "/");
     toast.success(`Queued ${files.length} media file${files.length === 1 ? "" : "s"} for upload.`);
+  };
+
+  const confirmUploadSelection = (skipDuplicates: boolean) => {
+    if (!pendingUploadCheck) return;
+    const { allFiles, duplicates } = pendingUploadCheck;
+    const dupIndexes = new Set(duplicates.map((d) => d.index));
+    const chosen = skipDuplicates
+      ? allFiles.filter((_, idx) => !dupIndexes.has(idx))
+      : allFiles;
+    setPendingUploadCheck(null);
+    if (chosen.length === 0) {
+      toast.info("All selected files are already in your gallery. Nothing to upload!");
+      return;
+    }
+    enqueueUploads(chosen, undefined, "/");
+    toast.success(
+      skipDuplicates
+        ? `Skipped ${duplicates.length} duplicates · Queued ${chosen.length} new file${chosen.length === 1 ? "" : "s"} for upload.`
+        : `Queued all ${chosen.length} files for upload.`,
+    );
   };
 
   const handleTriggerIndex = async () => {
@@ -599,7 +645,7 @@ export function TimelineGrid({
         e.preventDefault();
         setIsDragging(false);
         if (e.dataTransfer.files?.length) {
-          handleUploadFiles(e.dataTransfer.files);
+          void handleUploadFiles(e.dataTransfer.files);
         }
       }}
     >
@@ -718,19 +764,44 @@ export function TimelineGrid({
             className="hidden"
             onChange={(e) => {
               if (e.target.files?.length) {
-                handleUploadFiles(e.target.files);
+                void handleUploadFiles(e.target.files);
+                e.target.value = "";
+              }
+            }}
+          />
+          <input
+            ref={folderUploadInputRef}
+            type="file"
+            multiple
+            // @ts-expect-error webkitdirectory is supported in Chromium/Firefox/Safari for folder picking
+            webkitdirectory=""
+            className="hidden"
+            onChange={(e) => {
+              if (e.target.files?.length) {
+                void handleUploadFiles(e.target.files);
                 e.target.value = "";
               }
             }}
           />
           <Button
             size="sm"
+            variant="secondary"
+            className="rounded-full px-3.5"
+            isDisabled={checkingDuplicates}
+            onPress={() => folderUploadInputRef.current?.click()}
+          >
+            <FolderPlusIcon className="size-4" />
+            <span className="hidden sm:inline">Upload Folder</span>
+          </Button>
+          <Button
+            size="sm"
             variant="primary"
             className="rounded-full px-4"
+            isDisabled={checkingDuplicates}
             onPress={() => uploadInputRef.current?.click()}
           >
             <CloudArrowUpIcon className="size-4" />
-            Upload
+            {checkingDuplicates ? "Checking…" : "Upload"}
           </Button>
         </div>
       </div>
@@ -988,6 +1059,73 @@ export function TimelineGrid({
           </aside>
         )}
       </div>
+
+      {/* Pre-Upload Duplicate Detection Confirmation Modal */}
+      {pendingUploadCheck && (() => {
+        const dupCount = pendingUploadCheck.duplicates.length;
+        const totalCount = pendingUploadCheck.allFiles.length;
+        const newCount = totalCount - dupCount;
+        const dupIndexes = new Set(pendingUploadCheck.duplicates.map((d) => d.index));
+        const dupBytes = pendingUploadCheck.duplicates.reduce((s, d) => s + d.size, 0);
+        const newBytes = pendingUploadCheck.allFiles.reduce(
+          (s, f, idx) => (dupIndexes.has(idx) ? s : s + f.size),
+          0,
+        );
+        return (
+          <div
+            data-no-marquee
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4 backdrop-blur-sm"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Duplicate files detected"
+          >
+            <div className="w-full max-w-lg rounded-2xl border border-border bg-surface p-5 shadow-2xl">
+              <h3 className="text-base font-semibold">
+                {dupCount} duplicate {dupCount === 1 ? "file" : "files"} already in your gallery
+              </h3>
+              <p className="mt-1 text-xs leading-relaxed text-muted">
+                Found <strong className="text-amber-500">{dupCount} duplicates ({formatBytes(dupBytes)})</strong>{" "}
+                matching existing files (same name &amp; size), and{" "}
+                <strong className="text-foreground">{newCount} new files ({formatBytes(newBytes)})</strong>.
+                Do you want to skip the duplicates and upload only the new ones?
+              </p>
+
+              <div className="mt-3 max-h-52 divide-y divide-border overflow-y-auto rounded-xl border border-border bg-background/60 text-xs">
+                {pendingUploadCheck.duplicates.slice(0, 100).map((d) => (
+                  <div key={`${d.index}-${d.name}`} className="flex items-center justify-between gap-2 px-3 py-2">
+                    <span className="min-w-0 truncate font-medium text-foreground">{d.name}</span>
+                    <span className="shrink-0 text-muted">{formatBytes(d.size)}</span>
+                  </div>
+                ))}
+                {dupCount > 100 && (
+                  <p className="px-3 py-2 text-center text-muted">
+                    …and {dupCount - 100} more duplicate files
+                  </p>
+                )}
+              </div>
+
+              <div className="mt-4 flex flex-wrap items-center justify-end gap-2">
+                <Button size="sm" variant="ghost" onPress={() => setPendingUploadCheck(null)}>
+                  Cancel
+                </Button>
+                <Button size="sm" variant="secondary" onPress={() => confirmUploadSelection(false)}>
+                  Upload All Anyway ({totalCount})
+                </Button>
+                <Button
+                  size="sm"
+                  variant="primary"
+                  isDisabled={newCount === 0}
+                  onPress={() => confirmUploadSelection(true)}
+                >
+                  {newCount > 0
+                    ? `Skip Duplicates & Upload ${newCount} New`
+                    : "All Files Already Uploaded"}
+                </Button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Add-to-Album Modal */}
       {albumPickerOpen && (
