@@ -38,6 +38,8 @@ import GridIcon from "~icons/gravity-ui/layout-header-cells";
 import TasksIcon from "~icons/gravity-ui/list-ul";
 import SearchIcon from "~icons/gravity-ui/magnifier";
 import MoonIcon from "~icons/gravity-ui/moon";
+import PictureIcon from "~icons/gravity-ui/picture";
+import CloudImportIcon from "~icons/gravity-ui/cloud-arrow-up-in";
 import SunIcon from "~icons/gravity-ui/sun";
 import CloseIcon from "~icons/gravity-ui/xmark";
 import { $api } from "../api/client";
@@ -48,6 +50,9 @@ import { preferencesQueryOptions } from "../lib/preferences";
 import { getQueryClient } from "../lib/queryClient";
 
 const mainNav = [
+  { key: "photos", icon: PictureIcon, path: "/photos" },
+  { key: "albums", icon: FolderIcon, path: "/albums" },
+  { key: "import", icon: CloudImportIcon, path: "/import" },
   { key: "files", icon: GridIcon, path: "/files" },
   { key: "recent", icon: TasksIcon, path: "/files", recent: true },
   { key: "bookmarks", icon: BookmarkIcon, path: "/files", bookmarked: true },
@@ -185,7 +190,7 @@ function Sidebar({
             collapsed && !mobile ? "max-w-0 opacity-0" : "max-w-40 opacity-100",
           )}
         >
-          <p className="text-base font-semibold tracking-tight">Teldrive</p>
+          <p className="text-base font-semibold tracking-tight">Teldrive Gallery</p>
           <p className="text-[10px] uppercase tracking-[0.16em] text-muted">{t("app.tagline")}</p>
         </div>
       </div>

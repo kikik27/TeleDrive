@@ -17,16 +17,22 @@ COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
 COPY --from=ui-build /src/ui/dist ./ui/dist
-RUN mkdir -p /out/cache/images
+RUN mkdir -p /out/cache/images/video-thumbs
 RUN CGO_ENABLED=0 go build -trimpath \
     -ldflags "-s -w -X main.version=${VERSION} -X main.commit=${COMMIT} -X main.date=${BUILD_DATE}" \
     -o /out/teldrive ./cmd/teldrive
 
-FROM gcr.io/distroless/static-debian12:nonroot
+# Alpine runtime with ffmpeg for low-memory (concurrency=1) video poster thumbnails.
+FROM alpine:3.21
+RUN apk add --no-cache ca-certificates tzdata ffmpeg \
+    && adduser -D -H -u 65532 teldrive \
+    && mkdir -p /etc/teldrive \
+    && chown -R 65532:65532 /etc/teldrive
 COPY --from=build --chown=65532:65532 /out/cache/ /var/cache/teldrive/
 ENV TELDRIVE_CACHE_IMAGES_DIRECTORY=/var/cache/teldrive/images
+ENV GOMEMLIMIT=1100MiB
 COPY --from=build /out/teldrive /usr/bin/teldrive
 EXPOSE 8080
-USER nonroot:nonroot
+USER 65532:65532
 ENTRYPOINT ["/usr/bin/teldrive"]
-CMD ["serve"]
+CMD ["run", "--config", "/etc/teldrive/config.toml"]

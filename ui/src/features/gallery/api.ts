@@ -1,0 +1,290 @@
+import { apiFetch } from "@/api/client";
+
+export type MediaType = "photo" | "video";
+export type ThumbStatus = "pending" | "ready" | "failed" | "skipped";
+
+export type GalleryMediaItem = {
+  fileId: string;
+  name: string;
+  mimeType: string;
+  size: number;
+  mediaType: MediaType;
+  takenAt: string;
+  modTime: string;
+  width?: number;
+  height?: number;
+  durationMs?: number;
+  cameraMake?: string;
+  cameraModel?: string;
+  bookmarked: boolean;
+  thumbStatus: ThumbStatus;
+  generation: number;
+};
+
+export type TimelineResponse = {
+  items: GalleryMediaItem[];
+  nextCursor?: string;
+};
+
+export type TimeBucket = {
+  bucket: string;
+  year: number;
+  month: number;
+  count: number;
+};
+
+export type GalleryStats = {
+  totalPhotos: number;
+  totalVideos: number;
+  totalAlbums: number;
+  pendingIndex: number;
+  ffmpegReady: boolean;
+};
+
+export type GalleryAlbum = {
+  id: string;
+  title: string;
+  description: string;
+  coverFileId?: string;
+  coverName?: string;
+  coverType?: MediaType;
+  itemCount: number;
+  earliestAt?: string;
+  latestAt?: string;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type TelegramDialog = {
+  chatId: number;
+  chatType: "chat" | "supergroup" | "channel" | "saved";
+  title: string;
+  username?: string;
+  importedCount: number;
+};
+
+export type ImportStatus = {
+  jobId?: string;
+  chatId?: number;
+  chatType?: string;
+  chatTitle?: string;
+  status: "idle" | "running" | "completed" | "cancelled" | "failed";
+  scanned: number;
+  imported: number;
+  skipped: number;
+  failed: number;
+  lastError?: string;
+  albumId?: string;
+  startedAt?: string;
+  finishedAt?: string;
+};
+
+export type TimelineParams = {
+  cursor?: string;
+  limit?: number;
+  mediaType?: "all" | "photo" | "video";
+  bookmarked?: boolean;
+  bucket?: string;
+  albumId?: string;
+  q?: string;
+};
+
+async function jsonRequest<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await apiFetch(path, {
+    ...init,
+    headers: {
+      ...(init?.body ? { "Content-Type": "application/json" } : {}),
+      ...init?.headers,
+    },
+  });
+  if (res.status === 204) return undefined as T;
+  return (await res.json()) as T;
+}
+
+export function fetchTimeline(params: TimelineParams): Promise<TimelineResponse> {
+  const sp = new URLSearchParams();
+  if (params.cursor) sp.set("cursor", params.cursor);
+  if (params.limit) sp.set("limit", String(params.limit));
+  if (params.mediaType && params.mediaType !== "all") sp.set("mediaType", params.mediaType);
+  if (params.bookmarked) sp.set("bookmarked", "true");
+  if (params.bucket) sp.set("bucket", params.bucket);
+  if (params.albumId) sp.set("albumId", params.albumId);
+  if (params.q?.trim()) sp.set("q", params.q.trim());
+  const qs = sp.toString();
+  return jsonRequest<TimelineResponse>(`/v1/gallery/timeline${qs ? `?${qs}` : ""}`);
+}
+
+export async function fetchBuckets(params: {
+  mediaType?: "all" | "photo" | "video";
+  bookmarked?: boolean;
+  albumId?: string;
+}): Promise<TimeBucket[]> {
+  const sp = new URLSearchParams();
+  if (params.mediaType && params.mediaType !== "all") sp.set("mediaType", params.mediaType);
+  if (params.bookmarked) sp.set("bookmarked", "true");
+  if (params.albumId) sp.set("albumId", params.albumId);
+  const qs = sp.toString();
+  const data = await jsonRequest<{ buckets: TimeBucket[] }>(
+    `/v1/gallery/buckets${qs ? `?${qs}` : ""}`,
+  );
+  return data.buckets ?? [];
+}
+
+export function fetchGalleryStats(): Promise<GalleryStats> {
+  return jsonRequest<GalleryStats>("/v1/gallery/stats");
+}
+
+export function triggerGalleryIndex(): Promise<{ seeded: number; queued: boolean }> {
+  return jsonRequest("/v1/gallery/index", { method: "POST" });
+}
+
+export async function listAlbums(): Promise<GalleryAlbum[]> {
+  const data = await jsonRequest<{ items: GalleryAlbum[] }>("/v1/gallery/albums");
+  return data.items ?? [];
+}
+
+export function getAlbum(albumId: string): Promise<GalleryAlbum> {
+  return jsonRequest<GalleryAlbum>(`/v1/gallery/albums/${encodeURIComponent(albumId)}`);
+}
+
+export function createAlbum(title: string, description = ""): Promise<GalleryAlbum> {
+  return jsonRequest<GalleryAlbum>("/v1/gallery/albums", {
+    method: "POST",
+    body: JSON.stringify({ title, description }),
+  });
+}
+
+export function updateAlbum(
+  albumId: string,
+  patch: { title?: string; description?: string; coverFileId?: string },
+): Promise<GalleryAlbum> {
+  return jsonRequest<GalleryAlbum>(`/v1/gallery/albums/${encodeURIComponent(albumId)}`, {
+    method: "PATCH",
+    body: JSON.stringify(patch),
+  });
+}
+
+export function deleteAlbum(albumId: string): Promise<void> {
+  return jsonRequest<void>(`/v1/gallery/albums/${encodeURIComponent(albumId)}`, {
+    method: "DELETE",
+  });
+}
+
+export function addAlbumItems(albumId: string, fileIds: string[]): Promise<{ added: number }> {
+  return jsonRequest<{ added: number }>(
+    `/v1/gallery/albums/${encodeURIComponent(albumId)}/items`,
+    {
+      method: "POST",
+      body: JSON.stringify({ fileIds }),
+    },
+  );
+}
+
+export function removeAlbumItems(albumId: string, fileIds: string[]): Promise<{ removed: number }> {
+  return jsonRequest<{ removed: number }>(
+    `/v1/gallery/albums/${encodeURIComponent(albumId)}/items`,
+    {
+      method: "DELETE",
+      body: JSON.stringify({ fileIds }),
+    },
+  );
+}
+
+export async function listTelegramDialogs(): Promise<TelegramDialog[]> {
+  const data = await jsonRequest<{ items: TelegramDialog[] }>("/v1/gallery/import/dialogs");
+  return data.items ?? [];
+}
+
+export function startTelegramImport(payload: {
+  chatId: number;
+  chatType: TelegramDialog["chatType"];
+  folderName?: string;
+  albumTitle?: string;
+  limit?: number;
+  includePhotos?: boolean;
+  includeVideos?: boolean;
+}): Promise<ImportStatus> {
+  return jsonRequest<ImportStatus>("/v1/gallery/import/start", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function fetchImportStatus(): Promise<ImportStatus> {
+  return jsonRequest<ImportStatus>("/v1/gallery/import/status");
+}
+
+export function cancelTelegramImport(): Promise<{ cancelled: boolean }> {
+  return jsonRequest<{ cancelled: boolean }>("/v1/gallery/import/cancel", {
+    method: "POST",
+  });
+}
+
+export function mediaOriginalUrl(
+  item: Pick<GalleryMediaItem, "fileId" | "name">,
+  download = false,
+): string {
+  const base = `/api/v1/files/${encodeURIComponent(item.fileId)}/content/${encodeURIComponent(item.name)}`;
+  return download ? `${base}?download=1` : base;
+}
+
+export function mediaThumbUrl(
+  item: Pick<GalleryMediaItem, "fileId" | "name" | "mediaType" | "generation">,
+  width = 360,
+): string {
+  if (item.mediaType === "video") {
+    return `/api/v1/gallery/${encodeURIComponent(item.fileId)}/thumb?v=${item.generation}`;
+  }
+  return `/api/v1/files/${encodeURIComponent(item.fileId)}/content/${encodeURIComponent(item.name)}?w=${width}&q=80&v=${item.generation}`;
+}
+
+export function formatDuration(ms?: number): string {
+  if (!ms || ms <= 0) return "";
+  const totalSeconds = Math.floor(ms / 1000);
+  const hours = Math.floor(totalSeconds / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const seconds = totalSeconds % 60;
+  if (hours > 0) {
+    return `${hours}:${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
+  }
+  return `${minutes}:${String(seconds).padStart(2, "0")}`;
+}
+
+export function formatDayHeading(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  const now = new Date();
+  const sameDay = (a: Date, b: Date) =>
+    a.getFullYear() === b.getFullYear() &&
+    a.getMonth() === b.getMonth() &&
+    a.getDate() === b.getDate();
+  if (sameDay(d, now)) return "Today";
+  const yesterday = new Date(now);
+  yesterday.setDate(now.getDate() - 1);
+  if (sameDay(d, yesterday)) return "Yesterday";
+  return new Intl.DateTimeFormat(undefined, {
+    weekday: "short",
+    day: "numeric",
+    month: "short",
+    year: d.getFullYear() === now.getFullYear() ? undefined : "numeric",
+  }).format(d);
+}
+
+export function formatBucketLabel(bucket: string): string {
+  const [y, m] = bucket.split("-").map(Number);
+  if (!y || !m) return bucket;
+  const d = new Date(Date.UTC(y, m - 1, 1));
+  return new Intl.DateTimeFormat(undefined, { month: "short", year: "numeric" }).format(d);
+}
+
+export function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  let val = bytes;
+  let idx = 0;
+  while (val >= 1024 && idx < units.length - 1) {
+    val /= 1024;
+    idx++;
+  }
+  return `${val >= 10 || idx === 0 ? val.toFixed(0) : val.toFixed(1)} ${units[idx]}`;
+}

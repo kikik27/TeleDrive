@@ -1,0 +1,707 @@
+import { Button, cn } from "@heroui/react";
+import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { toast } from "sonner";
+import { userMessage } from "@/api/errors";
+import { useFileActions } from "@/features/files/mutations";
+import { useUploadStore } from "@/features/uploads/store";
+import BookmarkIcon from "~icons/gravity-ui/bookmark";
+import CheckIcon from "~icons/gravity-ui/check";
+import CloudArrowUpIcon from "~icons/gravity-ui/cloud-arrow-up-in";
+import FolderPlusIcon from "~icons/gravity-ui/folder-plus";
+import PlayIcon from "~icons/gravity-ui/play";
+import RefreshIcon from "~icons/gravity-ui/arrows-rotate-left";
+import TrashIcon from "~icons/gravity-ui/trash-bin";
+import VideoIcon from "~icons/gravity-ui/video";
+import {
+  addAlbumItems,
+  createAlbum,
+  fetchBuckets,
+  fetchGalleryStats,
+  fetchTimeline,
+  formatBucketLabel,
+  formatDayHeading,
+  formatDuration,
+  type GalleryMediaItem,
+  listAlbums,
+  mediaThumbUrl,
+  removeAlbumItems,
+  triggerGalleryIndex,
+} from "./api";
+import { MediaLightbox } from "./media-lightbox";
+
+type MediaFilter = "all" | "photo" | "video";
+
+function MediaTile({
+  item,
+  selected,
+  selectionMode,
+  onOpen,
+  onToggleSelect,
+}: {
+  item: GalleryMediaItem;
+  selected: boolean;
+  selectionMode: boolean;
+  onOpen: () => void;
+  onToggleSelect: () => void;
+}) {
+  const [thumbFailed, setThumbFailed] = useState(false);
+  const [loaded, setLoaded] = useState(false);
+
+  const thumbUrl = mediaThumbUrl(item, 400);
+  const thumb2xUrl = item.mediaType === "photo" ? mediaThumbUrl(item, 800) : thumbUrl;
+
+  return (
+    <div
+      className={cn(
+        "group relative aspect-square overflow-hidden rounded-xl bg-default/25 transition-all duration-150",
+        selected ? "ring-2 ring-accent ring-offset-2 ring-offset-background" : "hover:brightness-95",
+      )}
+    >
+      <button
+        type="button"
+        onClick={() => (selectionMode ? onToggleSelect() : onOpen())}
+        className="relative block size-full cursor-pointer text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+      >
+        {!thumbFailed ? (
+          <img
+            src={thumbUrl}
+            srcSet={item.mediaType === "photo" ? `${thumbUrl} 1x, ${thumb2xUrl} 2x` : undefined}
+            alt={item.name}
+            loading="lazy"
+            decoding="async"
+            onLoad={() => setLoaded(true)}
+            onError={() => setThumbFailed(true)}
+            className={cn(
+              "size-full object-cover transition duration-300 group-hover:scale-[1.03]",
+              loaded ? "opacity-100" : "opacity-0",
+            )}
+          />
+        ) : (
+          <div className="flex size-full flex-col items-center justify-center gap-1.5 bg-gradient-to-br from-default/35 to-default/15 p-3 text-center text-muted">
+            <VideoIcon className="size-7 opacity-70" />
+            <span className="line-clamp-2 text-[11px] font-medium">{item.name}</span>
+          </div>
+        )}
+
+        {/* Video badge */}
+        {item.mediaType === "video" && (
+          <div className="pointer-events-none absolute bottom-2 right-2 flex items-center gap-1 rounded-full bg-black/70 px-2 py-0.5 text-[11px] font-medium text-white backdrop-blur-sm">
+            <PlayIcon className="size-3" />
+            <span>{formatDuration(item.durationMs) || "Video"}</span>
+          </div>
+        )}
+
+        {/* Favorite indicator */}
+        {item.bookmarked && (
+          <div className="pointer-events-none absolute bottom-2 left-2 flex size-6 items-center justify-center rounded-full bg-black/60 text-amber-400 backdrop-blur-sm">
+            <BookmarkIcon className="size-3.5" />
+          </div>
+        )}
+      </button>
+
+      {/* Multi-select checkbox */}
+      <button
+        type="button"
+        aria-label={selected ? `Deselect ${item.name}` : `Select ${item.name}`}
+        onClick={(e) => {
+          e.stopPropagation();
+          onToggleSelect();
+        }}
+        className={cn(
+          "absolute left-2 top-2 z-10 flex size-6 items-center justify-center rounded-full border transition",
+          selected
+            ? "border-accent bg-accent text-accent-foreground opacity-100 shadow"
+            : "border-white/70 bg-black/40 text-white opacity-0 group-hover:opacity-100",
+        )}
+      >
+        {selected && <CheckIcon className="size-3.5" />}
+      </button>
+    </div>
+  );
+}
+
+export function TimelineGrid({
+  albumId,
+  initialBookmarked = false,
+  headerSlot,
+}: {
+  albumId?: string;
+  initialBookmarked?: boolean;
+  headerSlot?: React.ReactNode;
+}) {
+  const queryClient = useQueryClient();
+  const fileActions = useFileActions();
+  const enqueueUploads = useUploadStore((s) => s.enqueue);
+  const uploadInputRef = useRef<HTMLInputElement>(null);
+  const loadMoreRef = useRef<HTMLDivElement>(null);
+
+  const [mediaType, setMediaType] = useState<MediaFilter>("all");
+  const [bookmarkedOnly, setBookmarkedOnly] = useState(initialBookmarked);
+  const [activeBucket, setActiveBucket] = useState<string>("");
+  const [search, setSearch] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
+  const [albumPickerOpen, setAlbumPickerOpen] = useState(false);
+  const [newAlbumName, setNewAlbumName] = useState("");
+  const [isDragging, setIsDragging] = useState(false);
+  const [indexing, setIndexing] = useState(false);
+
+  useEffect(() => {
+    setBookmarkedOnly(initialBookmarked);
+  }, [initialBookmarked]);
+
+  useEffect(() => {
+    const t = window.setTimeout(() => setDebouncedSearch(search.trim()), 250);
+    return () => window.clearTimeout(t);
+  }, [search]);
+
+  const timelineQuery = useInfiniteQuery({
+    queryKey: ["gallery", "timeline", { albumId, mediaType, bookmarkedOnly, activeBucket, debouncedSearch }],
+    queryFn: ({ pageParam }) =>
+      fetchTimeline({
+        cursor: pageParam || undefined,
+        limit: 60,
+        mediaType,
+        bookmarked: bookmarkedOnly,
+        bucket: activeBucket || undefined,
+        albumId,
+        q: debouncedSearch || undefined,
+      }),
+    initialPageParam: "",
+    getNextPageParam: (lastPage) => lastPage.nextCursor || undefined,
+  });
+
+  const bucketsQuery = useQuery({
+    queryKey: ["gallery", "buckets", { albumId, mediaType, bookmarkedOnly }],
+    queryFn: () => fetchBuckets({ albumId, mediaType, bookmarked: bookmarkedOnly }),
+  });
+
+  const statsQuery = useQuery({
+    queryKey: ["gallery", "stats"],
+    queryFn: fetchGalleryStats,
+    enabled: !albumId,
+  });
+
+  const albumsQuery = useQuery({
+    queryKey: ["gallery", "albums"],
+    queryFn: listAlbums,
+  });
+
+  const allItems = useMemo(
+    () => timelineQuery.data?.pages.flatMap((p) => p.items) ?? [],
+    [timelineQuery.data],
+  );
+
+  // Group items by local calendar day (Immich timeline sections)
+  const groupedDays = useMemo(() => {
+    const groups: { key: string; label: string; items: { item: GalleryMediaItem; flatIndex: number }[] }[] = [];
+    const byKey = new Map<string, (typeof groups)[number]>();
+    allItems.forEach((item, flatIndex) => {
+      const d = new Date(item.takenAt);
+      const key = Number.isNaN(d.getTime())
+        ? "unknown"
+        : `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+      let group = byKey.get(key);
+      if (!group) {
+        group = { key, label: formatDayHeading(item.takenAt), items: [] };
+        byKey.set(key, group);
+        groups.push(group);
+      }
+      group.items.push({ item, flatIndex });
+    });
+    return groups;
+  }, [allItems]);
+
+  // Infinite scroll sentinel
+  useEffect(() => {
+    const el = loadMoreRef.current;
+    if (!el || !timelineQuery.hasNextPage || timelineQuery.isFetchingNextPage) return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) {
+          void timelineQuery.fetchNextPage();
+        }
+      },
+      { rootMargin: "320px 0px" },
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [timelineQuery]);
+
+  const invalidateGallery = async () => {
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ["gallery"] }),
+      queryClient.invalidateQueries({ queryKey: ["get", "/v1/files"] }),
+    ]);
+  };
+
+  const toggleSelect = (fileId: string) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(fileId)) next.delete(fileId);
+      else next.add(fileId);
+      return next;
+    });
+  };
+
+  const handleUploadFiles = (fileList: FileList | File[]) => {
+    const files = Array.from(fileList).filter(
+      (f) => f.type.startsWith("image/") || f.type.startsWith("video/") || /\.(jpe?g|png|webp|heic|heif|mp4|mov|mkv|webm)$/i.test(f.name),
+    );
+    if (files.length === 0) {
+      toast.error("Please select photos or videos to upload.");
+      return;
+    }
+    enqueueUploads(files, undefined, "/");
+    toast.success(`Queued ${files.length} media file${files.length === 1 ? "" : "s"} for upload.`);
+  };
+
+  const handleTriggerIndex = async () => {
+    setIndexing(true);
+    try {
+      const res = await triggerGalleryIndex();
+      toast.success(
+        res.seeded > 0
+          ? `Discovered ${res.seeded} new media files. Indexing EXIF & thumbnails in background…`
+          : "Background metadata & thumbnail indexer triggered.",
+      );
+      await invalidateGallery();
+    } catch (err) {
+      toast.error("Failed to trigger media index", { description: userMessage(err) });
+    } finally {
+      setIndexing(false);
+    }
+  };
+
+  const handleToggleBookmark = async (item: GalleryMediaItem) => {
+    try {
+      if (item.bookmarked) {
+        await fileActions.removeBookmarks([item.fileId]);
+        toast.success("Removed from favorites");
+      } else {
+        await fileActions.bookmarkFiles([item.fileId]);
+        toast.success("Added to favorites");
+      }
+      await invalidateGallery();
+    } catch (err) {
+      toast.error("Failed to update favorite", { description: userMessage(err) });
+    }
+  };
+
+  const handleTrashOne = async (item: GalleryMediaItem) => {
+    try {
+      await fileActions.trash(item.fileId);
+      toast.success(`Moved "${item.name}" to Trash`);
+      setLightboxIndex(null);
+      await invalidateGallery();
+    } catch (err) {
+      toast.error("Failed to trash file", { description: userMessage(err) });
+    }
+  };
+
+  const handleBulkTrash = async () => {
+    const ids = Array.from(selectedIds);
+    if (ids.length === 0) return;
+    try {
+      await fileActions.bulkTrash(ids);
+      toast.success(`Moved ${ids.length} item${ids.length === 1 ? "" : "s"} to Trash`);
+      setSelectedIds(new Set());
+      await invalidateGallery();
+    } catch (err) {
+      toast.error("Bulk trash failed", { description: userMessage(err) });
+    }
+  };
+
+  const handleBulkFavorite = async () => {
+    const ids = Array.from(selectedIds);
+    if (ids.length === 0) return;
+    try {
+      await fileActions.bookmarkFiles(ids);
+      toast.success(`Favorited ${ids.length} item${ids.length === 1 ? "" : "s"}`);
+      setSelectedIds(new Set());
+      await invalidateGallery();
+    } catch (err) {
+      toast.error("Failed to favorite items", { description: userMessage(err) });
+    }
+  };
+
+  const handleAddToAlbum = async (targetAlbumId: string, fileIds: string[]) => {
+    try {
+      const res = await addAlbumItems(targetAlbumId, fileIds);
+      toast.success(`Added ${res.added} item${res.added === 1 ? "" : "s"} to album`);
+      setAlbumPickerOpen(false);
+      setSelectedIds(new Set());
+      await invalidateGallery();
+    } catch (err) {
+      toast.error("Could not add to album", { description: userMessage(err) });
+    }
+  };
+
+  const handleCreateAndAddToAlbum = async () => {
+    const title = newAlbumName.trim();
+    if (!title) return;
+    try {
+      const created = await createAlbum(title);
+      setNewAlbumName("");
+      await handleAddToAlbum(created.id, Array.from(selectedIds));
+    } catch (err) {
+      toast.error("Could not create album", { description: userMessage(err) });
+    }
+  };
+
+  const handleRemoveFromCurrentAlbum = async () => {
+    if (!albumId || selectedIds.size === 0) return;
+    try {
+      const res = await removeAlbumItems(albumId, Array.from(selectedIds));
+      toast.success(`Removed ${res.removed} item${res.removed === 1 ? "" : "s"} from album`);
+      setSelectedIds(new Set());
+      await invalidateGallery();
+    } catch (err) {
+      toast.error("Could not remove items from album", { description: userMessage(err) });
+    }
+  };
+
+  const selectionCount = selectedIds.size;
+  const albums = albumsQuery.data ?? [];
+  const buckets = bucketsQuery.data ?? [];
+  const stats = statsQuery.data;
+
+  return (
+    <div
+      className="relative flex min-h-full flex-col gap-5"
+      onDragOver={(e) => {
+        e.preventDefault();
+        setIsDragging(true);
+      }}
+      onDragLeave={(e) => {
+        if (e.currentTarget === e.target) setIsDragging(false);
+      }}
+      onDrop={(e) => {
+        e.preventDefault();
+        setIsDragging(false);
+        if (e.dataTransfer.files?.length) {
+          handleUploadFiles(e.dataTransfer.files);
+        }
+      }}
+    >
+      {isDragging && (
+        <div className="pointer-events-none fixed inset-4 z-40 flex items-center justify-center rounded-2xl border-2 border-dashed border-accent bg-background/85 backdrop-blur-sm">
+          <div className="text-center">
+            <CloudArrowUpIcon className="mx-auto mb-2 size-10 text-accent" />
+            <p className="text-lg font-semibold">Drop photos or videos to upload to Telegram</p>
+          </div>
+        </div>
+      )}
+
+      {headerSlot}
+
+      {/* Top Filter & Actions Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-1.5">
+          {(["all", "photo", "video"] as const).map((tab) => (
+            <Button
+              key={tab}
+              size="sm"
+              variant={mediaType === tab && !bookmarkedOnly ? "primary" : "ghost"}
+              className="rounded-full px-3.5 capitalize"
+              onPress={() => {
+                setMediaType(tab);
+                setBookmarkedOnly(false);
+              }}
+            >
+              {tab === "all" ? "All Media" : tab === "photo" ? "Photos" : "Videos"}
+            </Button>
+          ))}
+          <Button
+            size="sm"
+            variant={bookmarkedOnly ? "primary" : "ghost"}
+            className="rounded-full px-3.5"
+            onPress={() => setBookmarkedOnly((v) => !v)}
+          >
+            <BookmarkIcon className="size-3.5" />
+            Favorites
+          </Button>
+          {activeBucket && (
+            <Button
+              size="sm"
+              variant="secondary"
+              className="rounded-full px-3"
+              onPress={() => setActiveBucket("")}
+            >
+              {formatBucketLabel(activeBucket)} ✕
+            </Button>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <input
+            type="search"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Filter by filename…"
+            className="h-9 w-44 rounded-full border border-border bg-surface px-3.5 text-sm outline-none focus:border-accent sm:w-56"
+          />
+          {!albumId && (
+            <Button
+              size="sm"
+              variant="ghost"
+              isDisabled={indexing}
+              onPress={() => void handleTriggerIndex()}
+              aria-label="Scan and index EXIF dates and video thumbnails"
+            >
+              <RefreshIcon className={cn("size-4", indexing && "animate-spin")} />
+              <span className="hidden sm:inline">
+                {stats?.pendingIndex ? `Index (${stats.pendingIndex})` : "Sync Index"}
+              </span>
+            </Button>
+          )}
+          <input
+            ref={uploadInputRef}
+            type="file"
+            multiple
+            accept="image/*,video/*"
+            className="hidden"
+            onChange={(e) => {
+              if (e.target.files?.length) {
+                handleUploadFiles(e.target.files);
+                e.target.value = "";
+              }
+            }}
+          />
+          <Button
+            size="sm"
+            variant="primary"
+            className="rounded-full px-4"
+            onPress={() => uploadInputRef.current?.click()}
+          >
+            <CloudArrowUpIcon className="size-4" />
+            Upload
+          </Button>
+        </div>
+      </div>
+
+      {/* Compact Stats Pill Bar */}
+      {!albumId && stats && (
+        <div className="flex flex-wrap items-center gap-4 text-xs text-muted">
+          <span>
+            <strong className="text-foreground">{stats.totalPhotos}</strong> photos
+          </span>
+          <span>
+            <strong className="text-foreground">{stats.totalVideos}</strong> videos
+          </span>
+          <span>
+            <strong className="text-foreground">{stats.totalAlbums}</strong> albums
+          </span>
+          {stats.pendingIndex > 0 && (
+            <span className="text-amber-500">
+              {stats.pendingIndex} indexing in background…
+            </span>
+          )}
+        </div>
+      )}
+
+      {/* Multi-select Sticky Action Bar */}
+      {selectionCount > 0 && (
+        <div className="sticky top-0 z-30 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-accent/30 bg-surface/95 px-4 py-2.5 shadow-lg backdrop-blur-md">
+          <span className="text-sm font-semibold">
+            {selectionCount} selected
+          </span>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button size="sm" variant="secondary" onPress={() => setAlbumPickerOpen(true)}>
+              <FolderPlusIcon className="size-4" />
+              Add to Album
+            </Button>
+            <Button size="sm" variant="ghost" onPress={() => void handleBulkFavorite()}>
+              <BookmarkIcon className="size-4" />
+              Favorite
+            </Button>
+            {albumId && (
+              <Button size="sm" variant="ghost" onPress={() => void handleRemoveFromCurrentAlbum()}>
+                Remove from Album
+              </Button>
+            )}
+            <Button
+              size="sm"
+              variant="ghost"
+              className="text-danger"
+              onPress={() => void handleBulkTrash()}
+            >
+              <TrashIcon className="size-4" />
+              Trash
+            </Button>
+            <Button size="sm" variant="ghost" onPress={() => setSelectedIds(new Set())}>
+              Clear
+            </Button>
+          </div>
+        </div>
+      )}
+
+      {/* Main Timeline + Right-Rail Month Scrubber */}
+      <div className="flex min-h-0 flex-1 gap-6">
+        <div className="min-w-0 flex-1 space-y-7 pb-12">
+          {timelineQuery.isLoading ? (
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
+              {Array.from({ length: 18 }).map((_, i) => (
+                <div key={i} className="aspect-square animate-pulse rounded-xl bg-default/30" />
+              ))}
+            </div>
+          ) : timelineQuery.isError ? (
+            <div className="rounded-2xl border border-danger/30 bg-danger/10 p-6 text-sm text-danger">
+              Failed to load gallery: {userMessage(timelineQuery.error)}
+            </div>
+          ) : groupedDays.length === 0 ? (
+            <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-border py-16 text-center">
+              <CloudArrowUpIcon className="mb-3 size-10 text-muted" />
+              <p className="text-base font-semibold">No photos or videos yet</p>
+              <p className="mt-1 max-w-md text-sm text-muted">
+                Drag and drop photos/videos here, click Upload, or import your existing media from a
+                Telegram group via the Import TG menu.
+              </p>
+            </div>
+          ) : (
+            groupedDays.map((group) => (
+              <section key={group.key} className="space-y-2.5">
+                <div className="flex items-baseline justify-between">
+                  <h2 className="text-sm font-semibold tracking-tight text-foreground">
+                    {group.label}
+                  </h2>
+                  <span className="text-xs text-muted">{group.items.length}</span>
+                </div>
+                <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
+                  {group.items.map(({ item, flatIndex }) => (
+                    <MediaTile
+                      key={item.fileId}
+                      item={item}
+                      selected={selectedIds.has(item.fileId)}
+                      selectionMode={selectionCount > 0}
+                      onOpen={() => setLightboxIndex(flatIndex)}
+                      onToggleSelect={() => toggleSelect(item.fileId)}
+                    />
+                  ))}
+                </div>
+              </section>
+            ))
+          )}
+
+          {/* Infinite Scroll Sentinel */}
+          <div ref={loadMoreRef} className="flex justify-center py-4">
+            {timelineQuery.isFetchingNextPage && (
+              <span className="text-xs text-muted">Loading more media…</span>
+            )}
+            {timelineQuery.hasNextPage && !timelineQuery.isFetchingNextPage && (
+              <Button size="sm" variant="ghost" onPress={() => void timelineQuery.fetchNextPage()}>
+                Load more
+              </Button>
+            )}
+          </div>
+        </div>
+
+        {/* Right-Rail Immich Timeline Scrubber */}
+        {buckets.length > 0 && (
+          <aside className="hidden w-32 shrink-0 lg:block">
+            <div className="sticky top-4 max-h-[calc(100dvh-10rem)] space-y-1 overflow-y-auto border-l border-border pl-3">
+              <p className="mb-2 text-[10px] font-semibold uppercase tracking-wider text-muted">
+                Timeline
+              </p>
+              <button
+                type="button"
+                onClick={() => setActiveBucket("")}
+                className={cn(
+                  "flex w-full items-center justify-between rounded-lg px-2 py-1 text-left text-xs transition",
+                  !activeBucket
+                    ? "bg-accent/15 font-semibold text-accent"
+                    : "text-muted hover:bg-default/25 hover:text-foreground",
+                )}
+              >
+                <span>All dates</span>
+              </button>
+              {buckets.map((b) => (
+                <button
+                  key={b.bucket}
+                  type="button"
+                  onClick={() => setActiveBucket(activeBucket === b.bucket ? "" : b.bucket)}
+                  className={cn(
+                    "flex w-full items-center justify-between rounded-lg px-2 py-1 text-left text-xs transition",
+                    activeBucket === b.bucket
+                      ? "bg-accent/15 font-semibold text-accent"
+                      : "text-muted hover:bg-default/25 hover:text-foreground",
+                  )}
+                >
+                  <span className="truncate">{formatBucketLabel(b.bucket)}</span>
+                  <span className="ml-1 text-[10px] opacity-70">{b.count}</span>
+                </button>
+              ))}
+            </div>
+          </aside>
+        )}
+      </div>
+
+      {/* Add-to-Album Modal */}
+      {albumPickerOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="w-full max-w-md rounded-2xl border border-border bg-surface p-5 shadow-2xl">
+            <h3 className="text-base font-semibold">Add {selectionCount} items to album</h3>
+            <div className="mt-4 max-h-60 space-y-1.5 overflow-y-auto">
+              {albums.map((a) => (
+                <button
+                  key={a.id}
+                  type="button"
+                  onClick={() => void handleAddToAlbum(a.id, Array.from(selectedIds))}
+                  className="flex w-full items-center justify-between rounded-xl border border-border px-3.5 py-2.5 text-left text-sm transition hover:border-accent hover:bg-accent/5"
+                >
+                  <span className="font-medium">{a.title}</span>
+                  <span className="text-xs text-muted">{a.itemCount} items</span>
+                </button>
+              ))}
+              {albums.length === 0 && (
+                <p className="py-3 text-center text-xs text-muted">No albums yet. Create one below.</p>
+              )}
+            </div>
+            <div className="mt-4 flex gap-2 border-t border-border pt-4">
+              <input
+                type="text"
+                value={newAlbumName}
+                onChange={(e) => setNewAlbumName(e.target.value)}
+                placeholder="New album name…"
+                className="min-w-0 flex-1 rounded-xl border border-border bg-background px-3 py-2 text-sm outline-none focus:border-accent"
+              />
+              <Button
+                size="sm"
+                variant="primary"
+                isDisabled={!newAlbumName.trim()}
+                onPress={() => void handleCreateAndAddToAlbum()}
+              >
+                Create & Add
+              </Button>
+            </div>
+            <div className="mt-3 flex justify-end">
+              <Button size="sm" variant="ghost" onPress={() => setAlbumPickerOpen(false)}>
+                Cancel
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Fullscreen Immich Lightbox */}
+      {lightboxIndex !== null && (
+        <MediaLightbox
+          items={allItems}
+          index={lightboxIndex}
+          albums={albums}
+          onClose={() => setLightboxIndex(null)}
+          onIndexChange={setLightboxIndex}
+          onToggleBookmark={handleToggleBookmark}
+          onAddToAlbum={handleAddToAlbum}
+          onTrash={handleTrashOne}
+        />
+      )}
+    </div>
+  );
+}

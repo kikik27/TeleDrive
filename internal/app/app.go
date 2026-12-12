@@ -31,6 +31,7 @@ import (
 	"github.com/tgdrive/teldrive/v2/internal/db/sqlcgen"
 	userevents "github.com/tgdrive/teldrive/v2/internal/events"
 	"github.com/tgdrive/teldrive/v2/internal/fileops"
+	"github.com/tgdrive/teldrive/v2/internal/gallery"
 	"github.com/tgdrive/teldrive/v2/internal/health"
 	"github.com/tgdrive/teldrive/v2/internal/images"
 	"github.com/tgdrive/teldrive/v2/internal/jobs"
@@ -64,6 +65,7 @@ type App struct {
 	globalCache       cache.Cacher
 	downloadCache     *varccache.Cache
 	images            *images.Service
+	galleryIndexer    *gallery.Indexer
 	storage           telegramstore.Storage
 	catalog           *catalog.Service
 
@@ -246,6 +248,24 @@ func New(ctx context.Context, cfg config.Config, dependencies Dependencies) (*Ap
 	if err != nil {
 		return nil, fmt.Errorf("create generated HTTP server: %w", err)
 	}
+	galleryStore := gallery.NewStore(pool, cfg.Database.Schema)
+	videoThumbDir := ""
+	if imageDirectory != "" {
+		videoThumbDir = filepath.Join(imageDirectory, "video-thumbs")
+	}
+	galleryIndexer, err := gallery.NewIndexer(galleryStore, downloader, videoThumbDir, dependencies.Logger)
+	if err != nil {
+		return nil, fmt.Errorf("create gallery indexer: %w", err)
+	}
+	galleryImporter := gallery.NewImporter(galleryStore, telegram.userRunner, channelService, catalogService, galleryIndexer, dependencies.Logger)
+	galleryHandler := gallery.NewHTTPHandler(galleryStore, galleryIndexer, galleryImporter, authenticator)
+	combinedAPI := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/v1/gallery") {
+			galleryHandler.ServeHTTP(w, r)
+			return
+		}
+		httpServer.ServeHTTP(w, r)
+	})
 	webUI, err := newWebUIHandler()
 	if err != nil {
 		return nil, fmt.Errorf("configure web UI: %w", err)
@@ -257,7 +277,7 @@ func New(ctx context.Context, cfg config.Config, dependencies Dependencies) (*Ap
 		return nil, fmt.Errorf("configure trusted proxies: %w", err)
 	}
 	mux.Use(httpRequestLogger(dependencies.Logger, requestSecurity))
-	routeApplication(mux, requestSecurity.middleware(browserCSRFMiddleware(sessionRenewalMiddleware(authService, httpServer))), webUI)
+	routeApplication(mux, requestSecurity.middleware(browserCSRFMiddleware(sessionRenewalMiddleware(authService, combinedAPI))), webUI)
 
 	application := &App{
 		config:            cfg,
@@ -268,6 +288,7 @@ func New(ctx context.Context, cfg config.Config, dependencies Dependencies) (*Ap
 		globalCache:       globalCache,
 		downloadCache:     downloadCache,
 		images:            imageService,
+		galleryIndexer:    galleryIndexer,
 		storage:           storage,
 		catalog:           catalogService,
 		http: &http.Server{
@@ -392,6 +413,9 @@ func (a *App) Serve(ctx context.Context, listener net.Listener) error {
 			defer cancel()
 			return errors.Join(err, a.events.Close(closeCtx))
 		}
+		if a.galleryIndexer != nil {
+			a.galleryIndexer.Start(ctx)
+		}
 	}
 	a.http.BaseContext = func(net.Listener) context.Context { return ctx }
 	serveErrors := make(chan error, 1)
@@ -439,6 +463,9 @@ func (a *App) Shutdown(ctx context.Context) error {
 		result = errors.Join(result, a.http.Shutdown(ctx))
 	}
 	// Stop cache fetchers before closing the Telegram clients they use.
+	if a.galleryIndexer != nil {
+		a.galleryIndexer.Stop()
+	}
 	if a.images != nil {
 		result = errors.Join(result, a.images.Close())
 	}

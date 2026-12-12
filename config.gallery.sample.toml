@@ -1,0 +1,98 @@
+# Teldrive Gallery Configuration — Tuned for 2 GB RAM / 2 vCPU VPS
+# Plaintext media storage (photos/videos remain viewable directly in Telegram),
+# while Telegram login sessions, bot tokens, and web access stay secured.
+
+[http]
+address = "0.0.0.0:8080"
+read-header-timeout = "10s"
+read-timeout = "1h"
+write-timeout = "1h"
+idle-timeout = "2m"
+shutdown-timeout = "10s"
+# If behind Caddy / Nginx / Cloudflare Tunnel on the same VPS, add "127.0.0.1/32", "172.16.0.0/12"
+trusted-proxies = ["127.0.0.1/32", "172.16.0.0/12"]
+
+[database]
+schema = "teldrive"
+# Overridden by TELDRIVE_DATABASE_URL env var in docker-compose.gallery.yml
+url = "postgres://teldrive:change-me-strong-password@postgres:5432/teldrive?sslmode=disable"
+application-name = "teldrive-gallery"
+max-connections = 10
+min-connections = 2
+max-connection-idle = "5m"
+max-connection-life = "30m"
+health-check-interval = "30s"
+connect-timeout = "10s"
+auto-migrate-legacy = false
+
+[telegram]
+backend = "remote"
+# Optional: replace with your own app_id & app_hash from https://my.telegram.org
+app-id = 2496
+app-hash = "8da85b0d5bfe62527e5b244c209159c3"
+device-model = "Mozilla/5.0 (X11; Linux x86_64) Firefox/128.0"
+system-version = "Linux"
+app-version = "6.1.4 K"
+language-code = "en"
+system-language-code = "en-US"
+language-pack = "webk"
+dial-timeout = "10s"
+reconnect-timeout = "5m"
+max-retries = 10
+rate-limit = true
+rate-interval = "50ms"
+rate-burst = 10
+# Tuned for 2 GB RAM / 2 vCPU VPS
+upload-threads = 4
+download-bots = 0
+download-client-pool = false
+download-read-buffers = 16
+download-read-parallel = 2
+randomize-part-names = false
+auto-channel-create = true
+bot-rotation-backend = "memory"
+channel-part-limit = 500000
+channel-name-prefix = "teldrive-gallery"
+
+[encryption]
+# 0 = Plaintext storage (low CPU/RAM, travel photos/videos stay readable inside Telegram)
+active-key-version = 0
+keys = ""
+
+[security]
+# REQUIRED: Generate two separate random keys:
+#   signing-key: openssl rand -hex 32
+#   data-key   : openssl rand -base64 32   (MUST decode to exactly 32 bytes!)
+signing-key = "REPLACE_WITH_OPENSSL_RAND_HEX_32_SIGNING_KEY"
+data-key = "REPLACE_WITH_OPENSSL_RAND_BASE64_32_DATA_KEY"
+issuer = "teldrive-gallery"
+# IMPORTANT: Lock login strictly to your own Telegram username(s)!
+allowed-users = ["your_telegram_username"]
+access-token-ttl = "15m"
+refresh-token-ttl = "720h"
+login-flow-ttl = "10m"
+
+[uploads]
+session-ttl = "168h"
+hashing-enabled = true
+
+[cache.memory]
+size = "5MB"
+
+[cache.images]
+directory = "/var/cache/teldrive/images"
+max-size = "1GB"
+max-age = "720h"
+
+[events]
+batch-size = 100
+max-connections-per-user = 5
+heartbeat = "20s"
+write-timeout = "10s"
+ticket-ttl = "2m"
+retention = "48h"
+cleanup-interval = "1h"
+
+[logging]
+log-level = "info"
+log-format = "json"

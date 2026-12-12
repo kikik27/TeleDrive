@@ -6,6 +6,7 @@ playwright-report/
 ui/e2e/*-snapshots/
 .env
 .env.*
+config.toml
 bin/
 *.log
 .DS_Store

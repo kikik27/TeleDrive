@@ -25,6 +25,7 @@ type telegramComponents struct {
 	verifier        bots.Verifier
 	account         telegramstore.Account
 	storage         telegramstore.Storage
+	userRunner      telegramstore.Runner
 	downloadClients *telegramstore.DownloadClientPool
 }
 
@@ -98,7 +99,7 @@ func buildTelegramComponents(cfg config.Config, pool *pgxpool.Pool, cipher *secu
 			storage = telegramstore.NewGotdStorage(runner, globalCache)
 		}
 		return telegramComponents{
-			login: localTelegramLogin{}, verifier: localBotVerifier{}, account: account, storage: storage,
+			login: localTelegramLogin{}, verifier: localBotVerifier{}, account: account, storage: storage, userRunner: runner,
 		}, nil
 
 	case "remote":
@@ -152,7 +153,7 @@ func buildTelegramComponents(cfg config.Config, pool *pgxpool.Pool, cipher *secu
 			storage = telegramstore.NewGotdStorage(uploadRunner, globalCache, options...)
 		}
 		return telegramComponents{
-			login: login, verifier: verifier, account: account, storage: storage, downloadClients: downloadClients,
+			login: login, verifier: verifier, account: account, storage: storage, userRunner: userRunner, downloadClients: downloadClients,
 		}, nil
 
 	default:
