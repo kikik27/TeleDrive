@@ -50,6 +50,7 @@ type UploadState = {
   tasks: UploadTask[];
   enqueue: (sources: UploadSource[], parentId?: string, path?: string) => void;
   retry: (taskId: string) => void;
+  retryAllFailed: () => void;
   resumeWithFile: (taskId: string, file: File) => void;
   pause: (taskId: string) => void;
   cancel: (taskId: string) => Promise<void>;
@@ -165,6 +166,21 @@ export const useUploadStore = create<UploadState>((set, get) => ({
     get().patchTask(taskId, { status: "queued", error: undefined });
     queueMicrotask(schedule);
   },
+  retryAllFailed() {
+    let retried = false;
+    const tasks = get().tasks.map((item) => {
+      if ((item.status === "failed" || item.status === "paused") && files.has(item.id)) {
+        retried = true;
+        return { ...item, status: "queued" as const, error: undefined };
+      }
+      return item;
+    });
+    if (retried) {
+      set({ tasks });
+      persistTasks(tasks);
+      queueMicrotask(schedule);
+    }
+  },
   resumeWithFile(taskId, file) {
     const task = get().tasks.find((item) => item.id === taskId);
     if (!task) return;
@@ -205,11 +221,17 @@ export const useUploadStore = create<UploadState>((set, get) => ({
     persistTasks(tasks);
   },
   clearCompleted() {
-    const tasks = get().tasks.filter(
-      (item) => item.status !== "completed" && item.status !== "cancelled",
-    );
-    set({ tasks });
-    persistTasks(tasks);
+    const current = get().tasks;
+    const kept: UploadTask[] = [];
+    for (const item of current) {
+      if (item.status === "running" || item.status === "queued") {
+        kept.push(item);
+      } else {
+        files.delete(item.id);
+      }
+    }
+    set({ tasks: kept });
+    persistTasks(kept);
   },
   patchTask(taskId, patch) {
     const tasks = get().tasks.map((item) => (item.id === taskId ? { ...item, ...patch } : item));

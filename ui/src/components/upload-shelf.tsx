@@ -251,6 +251,7 @@ function UploadTreeItem({ node, root = false }: { node: UploadNode; root?: boole
 export function UploadShelf() {
   const tasks = useUploadStore((state) => state.tasks);
   const clearCompleted = useUploadStore((state) => state.clearCompleted);
+  const retryAllFailed = useUploadStore((state) => state.retryAllFailed);
   const [expanded, setExpanded] = useState(true);
   const { t } = useAppLocale();
   const formatBytes = useFormatBytes();
@@ -258,8 +259,11 @@ export function UploadShelf() {
 
   const tree = buildTree(tasks);
   const summary = summarize(tasks);
-  const active = tasks.filter((task) => !["completed", "cancelled"].includes(task.status)).length;
+  const active = tasks.filter((task) => task.status === "running" || task.status === "queued").length;
   const failed = tasks.filter((task) => task.status === "failed").length;
+  const retryableCount = tasks.filter(
+    (task) => (task.status === "failed" || task.status === "paused") && hasUploadFile(task.id),
+  ).length;
   const expandedKeys = new Set(
     tree.flatMap((batch) => [
       batch.id,
@@ -291,6 +295,11 @@ export function UploadShelf() {
               {failed ? ` - ${t("uploads.headerFailed", { failed })}` : ""}
             </p>
           </div>
+          {retryableCount > 0 && (
+            <Button size="sm" variant="secondary" onPress={retryAllFailed}>
+              Retry
+            </Button>
+          )}
           <Button size="sm" variant="ghost" onPress={clearCompleted}>
             {t("uploads.clear")}
           </Button>
