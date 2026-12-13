@@ -24,6 +24,7 @@ export type UploadTask = {
   mimeType: string;
   modTime: number;
   parentId?: string;
+  albumId?: string;
   path: string;
   relativePath: string;
   status: UploadTaskStatus;
@@ -48,7 +49,7 @@ export type UploadSource = File | UploadItem;
 
 type UploadState = {
   tasks: UploadTask[];
-  enqueue: (sources: UploadSource[], parentId?: string, path?: string) => void;
+  enqueue: (sources: UploadSource[], parentId?: string, path?: string, albumId?: string) => void;
   retry: (taskId: string) => void;
   retryAllFailed: () => void;
   resumeWithFile: (taskId: string, file: File) => void;
@@ -120,7 +121,7 @@ function normalizeUploadSource(source: UploadSource): UploadItem {
 
 export const useUploadStore = create<UploadState>((set, get) => ({
   tasks: loadPersistedTasks(),
-  enqueue(input, parentId, path = "/") {
+  enqueue(input, parentId, path = "/", albumId) {
     const batchId = newClientId();
     const sources = input.map(normalizeUploadSource);
     const relativePaths = sources.map((source) => source.relativePath);
@@ -142,6 +143,7 @@ export const useUploadStore = create<UploadState>((set, get) => ({
         mimeType: file.type || "application/octet-stream",
         modTime: file.lastModified,
         parentId,
+        albumId,
         path,
         relativePath,
         status: "queued",
@@ -498,6 +500,13 @@ async function runTask(taskId: string) {
         signal: controller.signal,
       },
     );
+    if (task.albumId) {
+      await apiFetch(`/v1/gallery/albums/${encodeURIComponent(task.albumId)}/items`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ fileIds: [completed.id] }),
+      }).catch(() => undefined);
+    }
     files.delete(taskId);
     store.patchTask(taskId, {
       status: "completed",

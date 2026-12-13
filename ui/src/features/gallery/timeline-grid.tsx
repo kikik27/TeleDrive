@@ -480,7 +480,7 @@ export function TimelineGrid({
       setCheckingDuplicates(false);
     }
 
-    enqueueUploads(files, undefined, "/");
+    enqueueUploads(files, undefined, "/", albumId);
     toast.success(`Queued ${files.length} media file${files.length === 1 ? "" : "s"} for upload.`);
   };
 
@@ -496,7 +496,7 @@ export function TimelineGrid({
       toast.info("All selected files are already in your gallery. Nothing to upload!");
       return;
     }
-    enqueueUploads(chosen, undefined, "/");
+    enqueueUploads(chosen, undefined, "/", albumId);
     toast.success(
       skipDuplicates
         ? `Skipped ${duplicates.length} duplicates · Queued ${chosen.length} new file${chosen.length === 1 ? "" : "s"} for upload.`
